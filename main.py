@@ -62,22 +62,40 @@ except Exception:                       # clipboard is optional
 # camera rig
 # ---------------------------------------------------------------------------
 class CameraRig:
-    """Driver station POV / free orbit / robot chase cameras with smoothing."""
+    """Four viewpoints: first-person, driver station, chase and free orbit.
+
+    Every view supports a right-drag look (yaw + full pitch), keyboard nudges
+    and a wheel action: FOV zoom for the driver station, pivot zoom for orbit.
+    """
 
     def __init__(self, sim):
         self.sim = sim
         self.mode = "orbit"
         self.first_person = False
+        # free orbit
         self.orbit_yaw = 24.0
         self.orbit_pitch = 33.0
-        self.orbit_distance = 248.0
-        self.orbit_target = Vec3(0, 10, 4)
+        self.orbit_distance = 240.0
+        pivot = config.ORBIT_PIVOT
+        self.orbit_target = Vec3(*config.field_to_world(pivot[0], pivot[2], pivot[1]))
+        # first person
+        self.fp_yaw = 0.0
+        self.fp_pitch = 0.0
+        self.fp_fov = 78.0
+        # driver station
+        self.driver_yaw = 0.0
+        self.driver_pitch = 0.0
+        self.driver_fov = config.DRIVER_FOV
+        # chase
+        self.chase_yaw = 0.0
+        self.chase_pitch = 0.0
         self._position = Vec3(-120, 110, -180)
         self._look = Vec3(0, 20, 0)
-        camera.fov = 65
+        camera.fov = config.ORBIT_FOV
         camera.clip_plane_near = 0.2
         camera.clip_plane_far = 3000
 
+    # -- mode --------------------------------------------------------------
     @property
     def label(self) -> str:
         if self.mode == "robot" and self.first_person:
@@ -87,14 +105,92 @@ class CameraRig:
     def cycle(self) -> str:
         modes = list(config.CAMERA_MODES)
         self.mode = modes[(modes.index(self.mode) + 1) % len(modes)]
+        self.first_person = False
         return self.label
 
     def toggle_first_person(self) -> str:
         if self.mode != "robot":
             self.mode = "robot"
+            self.first_person = True
         else:
             self.first_person = not self.first_person
+        if self.first_person:
+            self.fp_yaw = 0.0
+            self.fp_pitch = 0.0
         return self.label
+
+    def recenter(self) -> str:
+        """Snap the active view back to looking straight ahead."""
+        self.fp_yaw = 0.0
+        self.fp_pitch = 0.0
+        self.chase_yaw = 0.0
+        self.chase_pitch = 0.0
+        self.driver_yaw = 0.0
+        self.driver_pitch = 0.0
+        self.driver_fov = config.DRIVER_FOV
+        return self.label
+
+    # -- look --------------------------------------------------------------
+    def pitch_limits(self) -> tuple:
+        if self.first_person:
+            return (config.FP_PITCH_MIN, config.FP_PITCH_MAX)
+        if self.mode == "driver":
+            return (-65.0, 65.0)
+        if self.mode == "robot":
+            return (-60.0, 60.0)
+        return (4.0, 88.0)
+
+    def look(self, dx: float, dy: float) -> None:
+        """Right-drag look: drag right looks right, drag up looks up."""
+        low, high = self.pitch_limits()
+        if self.first_person:
+            self.fp_yaw = (self.fp_yaw - dx * 0.22) % 360.0
+            self.fp_pitch = max(low, min(high, self.fp_pitch + dy * 0.22))
+        elif self.mode == "driver":
+            self.driver_yaw = (self.driver_yaw - dx * 0.20) % 360.0
+            self.driver_pitch = max(low, min(high, self.driver_pitch + dy * 0.18))
+        elif self.mode == "robot":
+            self.chase_yaw = max(-75.0, min(75.0, self.chase_yaw - dx * 0.18))
+            self.chase_pitch = max(low, min(high, self.chase_pitch + dy * 0.16))
+        else:
+            self.orbit_yaw = (self.orbit_yaw - dx * 0.20) % 360.0
+            self.orbit_pitch = max(low, min(high, self.orbit_pitch + dy * 0.16))
+
+    def nudge(self, key: str, dt: float = 1.0 / 60.0) -> None:
+        step = dt * 70.0
+        if key in ("up arrow", "i"):
+            self.look(0.0, step)
+        elif key in ("down arrow", "k"):
+            self.look(0.0, -step)
+        elif key == "left arrow":
+            self.look(step, 0.0)
+        elif key == "right arrow":
+            self.look(-step, 0.0)
+
+    def pan(self, dx: float, dy: float) -> None:
+        if self.mode != "orbit":
+            return
+        right = Vec3(math.cos(math.radians(self.orbit_yaw)), 0,
+                     -math.sin(math.radians(self.orbit_yaw)))
+        forward = Vec3(-math.sin(math.radians(self.orbit_yaw)), 0,
+                       -math.cos(math.radians(self.orbit_yaw)))
+        scale = self.orbit_distance * 0.0018
+        self.orbit_target -= right * dx * scale
+        self.orbit_target += forward * dy * scale
+        self.orbit_target.y = max(0.0, self.orbit_target.y)
+
+    def zoom(self, steps: float) -> None:
+        """steps > 0 zooms in (wheel up)."""
+        if self.mode == "driver":
+            self.driver_fov = max(config.DRIVER_FOV_MIN,
+                                  min(config.DRIVER_FOV_MAX, self.driver_fov - steps * 3.0))
+        elif self.mode == "robot":
+            return                      # chase framing is fixed
+        else:
+            magnitude = min(40.0, abs(steps))
+            factor = (0.93 if steps > 0 else 1.075) ** magnitude
+            self.orbit_distance = max(config.ORBIT_MIN,
+                                      min(config.ORBIT_MAX, self.orbit_distance * factor))
 
     # -- targets -----------------------------------------------------------
     def _desired(self):
@@ -105,23 +201,37 @@ class CameraRig:
             return position, pad + Vec3(3, 12, 0)
 
         if self.mode == "driver":
-            if sim.player_alliance == "blue":
-                position = Vec3(-126, 76, -74)
-                look = Vec3(6, 24, 6)
-            else:
-                position = Vec3(126, 76, 74)
-                look = Vec3(-6, 24, -6)
-            return position, look
+            alliance = sim.player_alliance
+            eye_x = config.DRIVER_EYE_X[alliance]
+            position = Vec3(*config.field_to_world(eye_x, config.DRIVER_EYE_Z,
+                                                   config.DRIVER_EYE_HEIGHT))
+            look = Vec3(*config.field_to_world(*config.DRIVER_LOOK))
+            delta = look - position
+            base_yaw = math.degrees(math.atan2(delta.x, delta.z))
+            base_pitch = math.degrees(math.asin(max(-1.0, min(1.0,
+                                                             delta.y / max(1e-6, delta.length())))))
+            yaw = math.radians(base_yaw + self.driver_yaw)
+            pitch = math.radians(max(-89.0, min(89.0, base_pitch + self.driver_pitch)))
+            direction = Vec3(math.sin(yaw) * math.cos(pitch), math.sin(pitch),
+                             math.cos(yaw) * math.cos(pitch))
+            return position, position + direction * 240.0
 
         if self.mode == "robot":
             robot = sim.robot
-            forward = robot.forward()
             if self.first_person:
-                position = robot.position + forward * 3.0 + Vec3(0, 22.5, 0)
-                look = position + robot.launch_vector().normalized() * 90.0
-                return position, look
-            position = robot.position - forward * 38.0 + Vec3(0, 26, 0)
-            look = robot.position + forward * 16.0 + Vec3(0, 9, 0)
+                position = robot.position + robot.forward() * config.FP_FORWARD + \
+                    Vec3(0, config.FP_EYE_HEIGHT, 0)
+                yaw = math.radians(robot.yaw + self.fp_yaw)
+                pitch = math.radians(self.fp_pitch)
+                direction = Vec3(math.sin(yaw) * math.cos(pitch), math.sin(pitch),
+                                 math.cos(yaw) * math.cos(pitch))
+                return position, position + direction * 120.0
+            back = math.radians(robot.yaw + 180.0 + self.chase_yaw)
+            height = config.CHASE_UP + self.chase_pitch * 0.35
+            position = robot.position + Vec3(math.sin(back) * config.CHASE_BACK,
+                                             height,
+                                             math.cos(back) * config.CHASE_BACK)
+            look = robot.position + robot.forward() * 26.0 + Vec3(0, 10, 0)
             return position, look
 
         # orbit
@@ -134,17 +244,26 @@ class CameraRig:
         return self.orbit_target + offset, self.orbit_target
 
     def update(self, dt: float) -> None:
+        self._handle_look(dt)
         desired_position, desired_look = self._desired()
 
-        if self.mode == "orbit" and not self.sim.builder.open:
-            self._handle_orbit_input(dt)
+        if self.mode == "driver":
+            target_fov = self.driver_fov
+        elif self.mode == "robot" and self.first_person:
+            target_fov = self.fp_fov
+        elif self.sim.builder.open:
+            target_fov = 44.0
+        else:
+            target_fov = config.ORBIT_FOV
+        camera.fov += (target_fov - camera.fov) * min(1.0, dt * 8.0)
 
-        target_fov = 44.0 if self.sim.builder.open else 65.0
-        camera.fov += (target_fov - camera.fov) * min(1.0, dt * 5.0)
-
-        blend = min(1.0, dt * (6.0 if self.mode != "orbit" else 8.0))
-        self._position = self._position + (desired_position - self._position) * blend
-        self._look = self._look + (desired_look - self._look) * blend
+        if self.first_person and self.mode == "robot" and not self.sim.builder.open:
+            self._position = desired_position
+            self._look = desired_look
+        else:
+            blend = min(1.0, dt * (6.0 if self.mode != "orbit" else 9.0))
+            self._position = self._position + (desired_position - self._position) * blend
+            self._look = self._look + (desired_look - self._look) * blend
         self._aim(self._position, self._look)
 
     @staticmethod
@@ -163,26 +282,16 @@ class CameraRig:
     def _held(key: str) -> bool:
         return key in held_keys and bool(held_keys[key])
 
-    def _handle_orbit_input(self, dt: float) -> None:
+    def _handle_look(self, dt: float) -> None:
         velocity = mouse.velocity
-        if self._held("right mouse") or self._held("mouse3"):
-            self.orbit_yaw -= velocity[0] * 190.0
-            self.orbit_pitch = max(4.0, min(88.0, self.orbit_pitch + velocity[1] * 160.0))
-        if self._held("middle mouse") or self._held("mouse2"):
-            right = camera.right
-            forward = Vec3(camera.forward[0], 0, camera.forward[2]).normalized()
-            self.orbit_target -= right * velocity[0] * self.orbit_distance * 0.9
-            self.orbit_target += forward * velocity[1] * self.orbit_distance * 0.9
-            self.orbit_target.y = max(0.0, self.orbit_target.y)
-        # keyboard orbit for trackpads (arrows only, so WASD still drives)
-        if self._held("left arrow"):
-            self.orbit_yaw += 65.0 * dt
-        if self._held("right arrow"):
-            self.orbit_yaw -= 65.0 * dt
-        if self._held("up arrow"):
-            self.orbit_pitch = min(88.0, self.orbit_pitch + 40.0 * dt)
-        if self._held("down arrow"):
-            self.orbit_pitch = max(4.0, self.orbit_pitch - 40.0 * dt)
+        if velocity is not None and (abs(velocity[0]) > 0.01 or abs(velocity[1]) > 0.01):
+            if self._held("right mouse"):
+                self.look(velocity[0], velocity[1])
+            elif self._held("middle mouse") or (self._held("left mouse") and self._held("shift")):
+                self.pan(velocity[0], velocity[1])
+        for key in ("left arrow", "right arrow", "up arrow", "down arrow", "i", "k"):
+            if self._held(key):
+                self.nudge(key, dt)
 
 
 # ---------------------------------------------------------------------------
@@ -911,8 +1020,6 @@ class Simulation:
             self.human_player_feed()
         elif key == "f":
             self.extract_pollen()
-        elif key == "r":
-            self.toggle_intake()
         elif key == "p":
             self.request_park()
         elif key == "space":
@@ -923,10 +1030,18 @@ class Simulation:
         elif key == "x":
             self.robot.config.launch_pitch = min(75.0, self.robot.config.launch_pitch + 2.0)
             self.robot.set_config(self.robot.config)
-        elif key == "scroll up" and self.cameras.mode == "orbit":
-            self.cameras.orbit_distance = max(55.0, self.cameras.orbit_distance - 18.0)
-        elif key == "scroll down" and self.cameras.mode == "orbit":
-            self.cameras.orbit_distance = min(480.0, self.cameras.orbit_distance + 18.0)
+        elif key == "scroll up":
+            self.cameras.zoom(1.0)
+        elif key == "scroll down":
+            self.cameras.zoom(-1.0)
+        elif key in ("up arrow", "down arrow", "left arrow", "right arrow", "i", "k"):
+            self.cameras.nudge(key)
+        elif key == "r":
+            if self.cameras.first_person:
+                self.hud.toast("CAMERA RECENTERED", config.HIVE_UP_COLOR)
+                self.cameras.recenter()
+            else:
+                self.toggle_intake()
 
     def _builder_key(self, key: str) -> bool:
         builder = self.builder

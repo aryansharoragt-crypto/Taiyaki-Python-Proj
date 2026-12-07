@@ -9,7 +9,7 @@ export const CFG = {
   WALL_H: 12, WALL_T: 1.5, TAPE: 2,
   HIVE: { x: 72, z: 72, width: 49.6, depth: 38.85, height: 58, pivot: 31.5,
           crossY: 54, legTopInset: 11.0, redX: 58, blueX: 86 },
-  CELL: { w: 20, d: 14, wallH: 7, wall: 1, floor: 0.8, tilt: 18, sag: 3.2,
+  CELL: { w: 20, d: 14, wallH: 7, wall: 1, floor: 0.8, tilt: 22, sag: 0,
           gap: 1.4 },
   FLOWERS: [
     { x: 4.25, z: 36, fx: 1, fz: 0, tag: 1 },
@@ -401,6 +401,18 @@ export class Arena {
     // axle
     addCyl(group, 0.9, C.w, [0, 0, 0], 0x2f353d);
     group.children[0].rotation.z = Math.PI / 2;
+    // bearing block + hanger struts up to the crossbar, so the seesaw reads as
+    // hanging from the A-frame instead of floating in mid air.
+    addBox(group, [3.0, 2.2, 3.0], [0, 0, 0], 0x2f353d);
+    const hangTop = H.crossY - H.pivot - 2.3;
+    for (const hx of [-1, 1]) {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, hangTop, 10),
+        new THREE.MeshStandardMaterial({ color: 0x9aa4b1, roughness: 0.45, metalness: 0.5 }));
+      rod.position.set(hx * 4.5, hangTop / 2, 0);
+      rod.castShadow = true;
+      group.add(rod);
+      addBox(group, [2.2, 0.9, 2.2], [hx * 4.5, hangTop, 0], 0x2f353d);
+    }
 
     const cells = {};
     for (const [side, sign] of [['north', 1], ['south', -1]]) {
@@ -416,6 +428,51 @@ export class Arena {
         color);
       addBox(cell, [C.w, C.wallH * 0.35, C.wall], [0, C.wallH * 0.18, -sign * (C.d / 2)],
         color);
+      // pivot saddle: makes the bucket read as seated on the central axle
+      addBox(cell, [C.w + 1.0, 0.9, 2.4], [0, -C.floor / 2 - 0.25, -sign * (C.d / 2 + 0.7)],
+        0x2f353d);
+      // glowing rim around the open mouth (UP cell only)
+      const rimMat = new THREE.MeshBasicMaterial({ color: CFG.COLORS.up, transparent: true,
+        opacity: 0.9, depthWrite: false });
+      const rim = new THREE.Group();
+      const rimY = C.wallH + 0.35;
+      const bars = [
+        [C.w + 1.4, 0.5, 0.6, 0, rimY, sign * (C.d / 2 + 0.3)],
+        [C.w + 1.4, 0.5, 0.6, 0, rimY, -sign * (C.d / 2 + 0.3)],
+        [0.6, 0.5, C.d + 1.2, -(C.w / 2 + 0.6), rimY, 0],
+        [0.6, 0.5, C.d + 1.2, C.w / 2 + 0.6, rimY, 0],
+      ];
+      for (const [sx, sy, sz, px, py, pz] of bars) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), rimMat);
+        bar.position.set(px, py, pz);
+        rim.add(bar);
+      }
+      cell.add(rim);
+      const glowDisc = new THREE.Mesh(new THREE.CircleGeometry(C.w * 0.42, 24),
+        new THREE.MeshBasicMaterial({ color: CFG.COLORS.up, transparent: true,
+          opacity: 0.5, depthWrite: false, side: THREE.DoubleSide }));
+      glowDisc.renderOrder = 2;
+      glowDisc.rotation.x = -Math.PI / 2;
+      glowDisc.position.set(0, C.floor / 2 + 0.35, 0);
+      cell.add(glowDisc);
+      // closed lid for the locked (DOWN) cell so shots visibly bounce off it
+      const cover = new THREE.Mesh(new THREE.BoxGeometry(C.w - 0.6, 0.6, C.d - 0.6),
+        new THREE.MeshStandardMaterial({ color: 0x1b2027, roughness: 0.85, metalness: 0.2,
+          transparent: true, opacity: 0.96 }));
+      cover.position.set(0, C.wallH - 0.9, 0);
+      cover.castShadow = true;
+      cover.visible = false;
+      cell.add(cover);
+      // nectar load pips on the outer face: readable from the driver station
+      const pips = new THREE.Group();
+      for (let p = 0; p < 3; p++) {
+        const pip = new THREE.Mesh(new THREE.SphereGeometry(1.35, 12, 8),
+          new THREE.MeshBasicMaterial({ color: CFG.COLORS.nectar }));
+        pip.position.set((p - 1) * 4.6, C.wallH * 0.55, sign * (C.d / 2 + C.wall + 0.5));
+        pip.renderOrder = 5;
+        pips.add(pip);
+      }
+      cell.add(pips);
       // AprilTag on the outer face
       const tag = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6),
         new THREE.MeshBasicMaterial({ map: makeTagTexture(side === 'north' ? 11 : 12) }));
@@ -423,10 +480,13 @@ export class Arena {
       if (sign < 0) tag.rotation.y = Math.PI;
       cell.add(tag);
       // beacon
-      const beacon = makeLabel('UP \u2022 OPEN', '#39ff9e', 4.2);
-      beacon.position.set(0, C.wallH + 4.0, 0);
+      const beacon = makeLabel('UP \u2022 OPEN', '#39ff9e', 3.2);
+      beacon.position.set(0, C.wallH + 6.5, sign * (C.d / 2 + 1.5));
+      beacon.material.depthTest = false;
+      beacon.renderOrder = 20;
+      beacon.userData.text = 'UP \u2022 OPEN';
       cell.add(beacon);
-      cells[side] = { group: cell, beacon, sign };
+      cells[side] = { group: cell, beacon, rim, cover, glowDisc, pips, sign };
     }
     // only the DOWN cell deflects shots; the UP cell is open for capture
     const downBody = new CANNON.Body({
@@ -444,6 +504,14 @@ export class Arena {
       load: { pollen: 0, nectar: 0 }, balls: [],
       _applyTilt() {
         group.rotation.x = this.tilt;
+        for (const sideName of ['north', 'south']) {
+          const cell = this.cells[sideName];
+          const open = sideName === this.up && !this.tipping;
+          if (cell.rim) cell.rim.visible = open;
+          if (cell.cover) cell.cover.visible = !open;
+          if (cell.glowDisc) cell.glowDisc.visible = open;
+          if (cell.pips) cell.pips.visible = open && this.load.nectar > 0;
+        }
         // place the deflection collider under the DOWN cell only
         const down = this.up === 'north' ? 'south' : 'north';
         const c = this.cells[down].group;
@@ -465,11 +533,16 @@ export class Arena {
       const isUp = side === hive.up && !hive.tipping;
       const c = hive.cells[side];
       c.beacon.material.map.dispose();
-      const sprite = makeLabel(isUp ? 'UP \u2022 OPEN' : 'DOWN \u2022 CLOSED',
+      const sprite = makeLabel(isUp ? 'UP \u2022 OPEN' : 'DOWN \u2022 LOCKED',
         isUp ? '#39ff9e' : '#ff5c5c', 4.2);
       c.beacon.material.map = sprite.material.map;
       c.beacon.scale.copy(sprite.scale);
       c.beacon.material.needsUpdate = true;
+      c.beacon.userData.text = isUp ? 'UP \u2022 OPEN' : 'DOWN \u2022 LOCKED';
+      if (c.rim) c.rim.visible = isUp;
+      if (c.cover) c.cover.visible = !isUp;
+      if (c.glowDisc) c.glowDisc.visible = isUp;
+      if (c.pips) c.pips.visible = isUp && hive.load.nectar > 0;
     }
   }
 
@@ -603,6 +676,7 @@ export class Arena {
     if (hive.tipping) return;
     hive.tipping = true;
     hive.tipT = 0;
+    hive.tipDuration = 0.35;                 // spec: 0.35 s flip
     hive.tipFrom = hive.tilt;
     hive.tipTo = hive.up === 'north' ? CFG.CELL.tilt + CFG.CELL.sag
       : -(CFG.CELL.tilt + CFG.CELL.sag);
@@ -670,7 +744,7 @@ export class Arena {
     for (const hive of Object.values(this.hives)) {
       if (hive.tipping) {
         hive.tipT += dt;
-        const t = Math.min(1, hive.tipT / 1.1);
+        const t = Math.min(1, hive.tipT / (hive.tipDuration || 0.35));
         hive.tilt = hive.tipFrom + (hive.tipTo - hive.tipFrom) *
           (t * t * (3 - 2 * t));
         if (t >= 1) this._finishTip(hive);

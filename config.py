@@ -108,9 +108,9 @@ CELL_DEPTH = 14.0
 CELL_WALL_HEIGHT = 7.0
 CELL_WALL = 1.0
 CELL_FLOOR = 0.8
-CELL_TILT_DEG = 18.0        # resting tilt of the seesaw
-CELL_SAG_DEG = 3.2          # extra sag from the mass of loaded balls
-TIP_TIME = 1.15             # seconds for the seesaw to flop over
+CELL_TILT_DEG = 22.0        # resting tilt of the seesaw (bi-stable stops)
+CELL_SAG_DEG = 0.0          # no sag: the stops are exactly +/-22 degrees
+TIP_TIME = 0.35             # seconds for the seesaw to flop over
 TIP_MIN_HOLD = 0.55         # ball must be settled this long before tipping
 
 HIVE_POINTS = 20
@@ -262,6 +262,27 @@ MODE_LABEL = {
     "onbot": "ONBOT JAVA SANDBOX",
 }
 CAMERA_MODES = ("driver", "orbit", "robot")
+# camera rig geometry (inches / degrees, field coordinates)
+FP_EYE_HEIGHT = 16.0          # driver-cam mast height on the robot
+FP_FORWARD = 4.0             # slightly ahead of the chassis centre
+FP_PITCH_MIN = -35.0
+FP_PITCH_MAX = 75.0
+FP_YAW_LIMIT = 150.0
+DRIVER_EYE_HEIGHT = 66.0
+DRIVER_EYE_X = {"red": -26.0, "blue": 170.0}
+DRIVER_EYE_Z = 72.0
+DRIVER_LOOK = (72.0, 24.0, 72.0)
+DRIVER_FOV = 55.0
+DRIVER_FOV_MIN = 30.0
+DRIVER_FOV_MAX = 85.0
+CHASE_BACK = 34.0
+CHASE_UP = 26.0
+CHASE_PITCH = -18.0
+CHASE_FOV = 65.0
+ORBIT_PIVOT = (72.0, 18.0, 72.0)
+ORBIT_MIN = 25.0
+ORBIT_MAX = 260.0
+ORBIT_FOV = 60.0
 CAMERA_LABEL = {
     "driver": "DRIVER STATION POV",
     "orbit": "ORBIT / PAN / ZOOM",

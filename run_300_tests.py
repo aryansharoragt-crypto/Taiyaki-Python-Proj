@@ -52,6 +52,8 @@ import physics_3d                                # noqa: E402
 from robot_3d import Controls                    # noqa: E402
 from panda3d.core import Vec3 as PVec3           # noqa: E402
 
+Vec3 = PVec3
+
 
 # ---------------------------------------------------------------------------
 # result collection
@@ -64,12 +66,17 @@ class Suite:
         "D": "Spawn configurator, robot builder & match clock",
         "E": "OnBot Java parser & execution",
         "F": "web/ app end-to-end (Playwright)",
+        "G": "Camera rigs & hive presentation",
     }
 
     def __init__(self) -> None:
         self.results: list[dict] = []
         self.counter = 0
         self.started = time.time()
+        self.starts: list[tuple[str, int]] = []
+
+    def begin(self, key: str) -> None:
+        self.starts.append((key, len(self.results) + 1))
 
     def check(self, name: str, condition, detail: str = "") -> bool:
         self.counter += 1
@@ -155,6 +162,7 @@ def boot():
 # CATEGORY A -- arena & zone geometry (1-50)
 # ===========================================================================
 def category_a(sim) -> None:
+    SUITE.begin("A")
     print("\n=== CATEGORY A: arena & zone geometry ===", flush=True)
     A = "arena"
     CHECK("Field envelope is exactly 144 x 144 in", config.FIELD_SIZE == 144.0,
@@ -271,6 +279,7 @@ def category_a(sim) -> None:
 # CATEGORY B -- driving, wall sliding, A-frame collisions (51-100)
 # ===========================================================================
 def category_b(sim) -> None:
+    SUITE.begin("B")
     print("\n=== CATEGORY B: driving, wall sliding, A-frame collisions ===", flush=True)
     robot = sim.robot
 
@@ -480,6 +489,7 @@ def aim_and_fire(sim, robot, distance: float, alliance: str, side: float = -1.0,
 
 
 def category_c(sim) -> None:
+    SUITE.begin("C")
     print("\n=== CATEGORY C: shooting, hive seesaw, loose ball physics ===", flush=True)
     robot = sim.robot
     robot.hopper.clear()
@@ -644,6 +654,7 @@ def category_c(sim) -> None:
 # CATEGORY D -- spawn configurator, builder, match clock (151-200)
 # ===========================================================================
 def category_d(sim) -> None:
+    SUITE.begin("D")
     print("\n=== CATEGORY D: spawn configurator, builder, match clock ===", flush=True)
     setup = sim.setup
     original = [(entry["x"], entry["z"], entry["heading"], entry["role"])
@@ -928,6 +939,7 @@ def run_java(sim, source: str, frames: int = 240, alliance: str = "blue",
 
 
 def category_e(sim) -> None:
+    SUITE.begin("E")
     print("\n=== CATEGORY E: OnBot Java parser & execution ===", flush=True)
     runner = sim.runner
 
@@ -1142,9 +1154,171 @@ def category_e(sim) -> None:
 
 
 # ===========================================================================
+# CATEGORY G -- camera rigs & hive presentation
+# ===========================================================================
+def category_g(sim) -> None:
+    SUITE.begin("G")
+    print("\n=== CATEGORY G: camera rigs & hive presentation ===", flush=True)
+    rig = sim.cameras
+    robot = sim.robot
+    sim.set_alliance("blue")
+    robot.teleport(60.0, 60.0, 90.0)
+    rig.mode = "robot"
+    rig.first_person = True
+    rig.recenter()
+    rig.update(1.0 / 60.0)
+    position = Vec3(rig._position)
+    forward = robot.forward()
+    CHECK('First-person camera mounts at the 16" mast height',
+          abs(position.y - 16.0) < 0.01, f"y={position.y:.2f}")
+    offset = position - robot.position
+    CHECK("First-person camera sits slightly ahead of the chassis centre",
+          abs(offset.x * forward.x + offset.z * forward.z - config.FP_FORWARD) < 0.01,
+          f"offset={offset}")
+
+    rig.look(0.0, 400.0)
+    CHECK("First-person pitch clamps at +75 deg", abs(rig.fp_pitch - 75.0) < 1e-6,
+          f"{rig.fp_pitch}")
+    rig.update(1.0 / 60.0)
+    direction = (rig._look - rig._position).normalized()
+    CHECK("First-person can look all the way up at the 58in hive cells",
+          direction.y > 0.9, f"dir_y={direction.y:.2f}")
+    rig.look(0.0, -800.0)
+    CHECK("First-person pitch clamps at -35 deg", abs(rig.fp_pitch + 35.0) < 1e-6,
+          f"{rig.fp_pitch}")
+    rig.update(1.0 / 60.0)
+    direction = (rig._look - rig._position).normalized()
+    CHECK("First-person can look down at balls on the floor", direction.y < -0.5,
+          f"dir_y={direction.y:.2f}")
+
+    yaw_before = rig.fp_yaw
+    rig.look(60.0, 0.0)
+    CHECK("Right-drag pans the first-person view around the robot",
+          abs(rig.fp_yaw - yaw_before) > 5.0, f"{yaw_before:.1f} -> {rig.fp_yaw:.1f}")
+    rig.recenter()
+    CHECK("Recenter snaps the first-person view forward and level",
+          rig.fp_yaw == 0.0 and rig.fp_pitch == 0.0, f"{rig.fp_yaw}/{rig.fp_pitch}")
+    rig.nudge("left arrow")
+    CHECK("Arrow keys nudge the first-person yaw", abs(rig.fp_yaw) > 0.1, f"{rig.fp_yaw:.2f}")
+
+    rig.mode = "driver"
+    rig.first_person = False
+    rig.recenter()
+    sim.set_alliance("red")
+    position, _look = rig._desired()
+    red_x, _red_z = config.world_to_field(position)
+    CHECK("RED driver station stands behind the west wall at X=-26, Y=66",
+          abs(red_x + 26.0) < 1e-6 and abs(position.y - 66.0) < 1e-6,
+          f"({red_x:.1f}, {position.y:.1f})")
+    sim.set_alliance("blue")
+    position, _look = rig._desired()
+    blue_x, _blue_z = config.world_to_field(position)
+    CHECK("BLUE driver station stands behind the east wall at X=170, Y=66",
+          abs(blue_x - 170.0) < 1e-6 and abs(position.y - 66.0) < 1e-6,
+          f"({blue_x:.1f}, {position.y:.1f})")
+    target = Vec3(*config.field_to_world(*config.DRIVER_LOOK))
+    _pos, desired_look = rig._desired()
+    direction = (desired_look - _pos).normalized()
+    to_target = target - _pos
+    perpendicular = (to_target - direction * to_target.dot(direction)).length()
+    CHECK("Driver station looks at the field point (72, 24, 72)",
+          perpendicular < 0.5, f"miss={perpendicular:.2f} in")
+    rig.driver_fov = config.DRIVER_FOV
+    rig.zoom(200.0)
+    CHECK("Driver wheel zoom clamps the FOV at 30 deg", abs(rig.driver_fov - 30.0) < 1e-6,
+          f"{rig.driver_fov}")
+    rig.zoom(-400.0)
+    CHECK("Driver wheel zoom clamps the FOV at 85 deg", abs(rig.driver_fov - 85.0) < 1e-6,
+          f"{rig.driver_fov}")
+
+    rig.mode = "robot"
+    rig.first_person = False
+    rig.recenter()
+    position, _look = rig._desired()
+    horizontal = math.hypot(position.x - robot.position.x, position.z - robot.position.z)
+    CHECK('Chase camera rides 34" behind the robot', abs(horizontal - 34.0) < 0.01,
+          f"{horizontal:.2f}")
+    CHECK('Chase camera rides 26" above the robot', abs(position.y - 26.0) < 0.01,
+          f"{position.y:.2f}")
+    base_angle = math.degrees(math.atan2(position.x - robot.position.x,
+                                        position.z - robot.position.z)) % 360.0
+    rig.chase_yaw = 45.0
+    orbited, _look = rig._desired()
+    angle = math.degrees(math.atan2(orbited.x - robot.position.x,
+                                    orbited.z - robot.position.z)) % 360.0
+    delta_angle = (angle - base_angle + 180.0) % 360.0 - 180.0
+    CHECK("Right-drag orbits the chase camera around the robot",
+          abs(delta_angle - 45.0) < 2.0, f"delta={delta_angle:.1f}")
+    rig.chase_yaw = 0.0
+
+    rig.mode = "orbit"
+    rig.recenter()
+    rig.orbit_distance = 240.0
+    pivot = config.ORBIT_PIVOT
+    CHECK("Free orbit pivots on (72, 18, 72)",
+          abs(rig.orbit_target.x) < 1e-6 and abs(rig.orbit_target.y - pivot[1]) < 1e-6
+          and abs(rig.orbit_target.z) < 1e-6, f"{rig.orbit_target}")
+    rig.zoom(200.0)
+    CHECK('Orbit wheel zoom clamps the distance at 25"',
+          abs(rig.orbit_distance - config.ORBIT_MIN) < 1e-6, f"{rig.orbit_distance:.1f}")
+    rig.zoom(-400.0)
+    CHECK('Orbit wheel zoom clamps the distance at 260"',
+          abs(rig.orbit_distance - config.ORBIT_MAX) < 1e-6, f"{rig.orbit_distance:.1f}")
+    before = Vec3(rig.orbit_target)
+    rig.pan(120.0, 40.0)
+    CHECK("Middle or shift drag pans the orbit pivot",
+          (rig.orbit_target - before).length() > 1.0,
+          f"moved={(rig.orbit_target - before).length():.2f}")
+
+    # --- hive presentation ------------------------------------------------
+    hive = sim.field.hives["blue"]
+    hive.reset_load()
+    hive.prestage(config.NECTAR_PER_HIVE)
+    for _ in range(40):
+        sim.field.update(1.0 / 60.0)
+    CHECK("Seesaw rests at the bi-stable 22 deg stop", abs(abs(hive.tilt) - 22.0) < 0.25,
+          f"tilt={hive.tilt:.2f}")
+    up_side, down_side = hive.up_side, hive.down_side
+    CHECK("UP cell lid is open while the DOWN cell lid is closed",
+          hive.covers[up_side].enabled is False and hive.covers[down_side].enabled is True,
+          f"up={hive.covers[up_side].enabled} down={hive.covers[down_side].enabled}")
+    CHECK("UP cell rim highlight is lit", any(p.enabled for p in hive.rims[up_side]))
+    CHECK("UP badge reads UP - OPEN", hive.beacons[up_side].text == "UP • OPEN",
+          hive.beacons[up_side].text)
+    CHECK("DOWN badge reads DOWN - CLOSED", hive.beacons[down_side].text == "DOWN • CLOSED",
+          hive.beacons[down_side].text)
+    CHECK("Hive badges are billboarded so they never render upside down",
+          all(beacon.billboard for beacon in hive.beacons.values()))
+    nectar_balls = [ball for ball in hive.balls if ball.kind == "nectar"]
+    CHECK("Three pre-staged nectar spheres rest visibly inside the open bucket",
+          len(nectar_balls) == 3 and all(b.entity.position.y > 28.0 for b in nectar_balls),
+          f"{[round(b.entity.position.y, 1) for b in nectar_balls]}")
+
+    score_before = sim.total("blue")
+    tips_before = hive.tip_count
+    for _ in range(config.TIP_POLLEN):
+        hive.add_ball(fresh_ball(sim, "pollen", 86.0, 72.0))
+    frames = 0
+    while hive.tip_count == tips_before and frames < 180:
+        sim.field.update(1.0 / 60.0)
+        frames += 1
+    elapsed = frames / 60.0
+    CHECK("Seesaw tip animation completes in 0.35 s", 0.30 <= elapsed <= 0.42,
+          f"{elapsed:.2f}s")
+    CHECK("Tipping awards +20 and raises the opposite cell",
+          sim.total("blue") - score_before == config.HIVE_POINTS and hive.up_side == "NORTH",
+          f"delta={sim.total('blue') - score_before} up={hive.up_side}")
+    for _ in range(30):
+        sim.field.update(1.0 / 60.0)
+    hive.reset_load()
+    sim.set_alliance("blue")
+
+
+# ===========================================================================
 # category F -- merge the browser suite
 # ===========================================================================
 def category_f() -> None:
+    SUITE.begin("F")
     print("\n=== CATEGORY F: web/ app end-to-end (Playwright) ===", flush=True)
     started = time.time()
     if not os.path.exists(os.path.join(ROOT, "web", "test_suite.mjs")):
@@ -1178,8 +1352,9 @@ def category_f() -> None:
                 name = parts[2] if len(parts) > 2 else "web check"
                 entries.append({"id": ident, "name": name, "pass": ok,
                                 "cause": "" if ok else name})
-    entries = entries[:50]
-    while len(entries) < 50:
+    WEB_CHECKS = 60
+    entries = entries[:WEB_CHECKS]
+    while len(entries) < WEB_CHECKS:
         entries.append({"id": f"F-{len(entries) + 1:02d}", "name": "missing web result",
                         "pass": False, "cause": "web suite produced too few results"})
     for entry in entries:
@@ -1209,10 +1384,12 @@ def write_report(sim, elapsed: float) -> None:
     lines.append("")
     lines.append("| Category | Checks | Passed | Failed |")
     lines.append("| --- | --- | --- | --- |")
-    for key, name in Suite.CATEGORY_NAMES.items():
-        rows = [r for r in SUITE.results if (r["id"] - 1) // 50 == list(Suite.CATEGORY_NAMES).index(key)]
+    for index, (key, start) in enumerate(SUITE.starts):
+        end = (SUITE.starts[index + 1][1] - 1) if index + 1 < len(SUITE.starts) else len(SUITE.results)
+        rows = SUITE.results[start - 1:end]
         cat_passed = sum(1 for r in rows if r["pass"])
-        lines.append(f"| {key} — {name} | {len(rows)} | {cat_passed} | {len(rows) - cat_passed} |")
+        lines.append(f"| {key} — {Suite.CATEGORY_NAMES[key]} | {len(rows)} | {cat_passed} | "
+                     f"{len(rows) - cat_passed} |")
     lines.append("")
     lines.append("## Bugs found and fixed during this pass")
     lines.append(BUG_LOG.strip())
@@ -1252,6 +1429,14 @@ BUG_LOG = """
 | 17 | main.py | One separation pass left stacked robots overlapping (measured 5.9" gap for a 19.5" target) | Separation iterates up to six passes with a deterministic fallback axis for coincident robots |
 | 18 | onbot_java.py | A malformed Java block leaked a Python `SyntaxError` out of `OpModeRunner.load` | Translated `SyntaxError` is re-raised as `JavaSourceError` with the line number |
 | 19 | onbot_java.py | `strafeInches` was not mirrored for the RED alliance | Strafe commands flip sign for RED so one autonomous works from either wall |
+| 20 | main.py | First-person camera was locked to the flywheel launch vector at 22.5" and could not look up or down | Rebuilt: 16" mast height, 4" ahead of centre, pitch −35°…+75°, right-drag + I/K/arrows look, R recentres |
+| 21 | main.py | Driver-station camera was 76" high at ±126" and sat behind the wrong alliance wall for its colour | Eye at 66" behind the active wall (X=−26 RED / X=170 BLUE), looking at (72,24,72), wheel FOV 30…85 |
+| 22 | main.py | Chase camera had no orbit offset and free orbit could not pan or zoom past 55…480" | Chase 34" back / 26" up with right-drag orbit; orbit pivots on (72,18,72), pans with middle/shift-drag and zooms 25…260" |
+| 23 | config.py, field_3d.py | Seesaw rested at 18° with a 3.2° sag and took ~1.15 s to flop, so the bi-stable state was hard to read | Stops are exactly ±22°, no sag, smoothstep tip over 0.35 s |
+| 24 | field_3d.py | DOWN cell had no visible lid, UP cell had no rim highlight, and nothing tied the buckets to the axle | Added a closed lid on the DOWN cell, glowing rim on the UP cell, and a bearing saddle/brackets at the pivot |
+| 25 | web/js/app.js | Wheel zoom was bound to the canvas (HUD swallowed it), `V` then `C` hijacked orbit zoom, `C` never left first-person, and synthetic pointer capture threw and aborted right-drag | Wheel bound to window, camera mode respected for zoom, first-person cleared on cycle, pointer capture guarded |
+| 26 | web/js/app.js | Fixed viewpoints (driver/first-person) lerped for seconds instead of snapping, and the driver POV ignored the active alliance | Camera snaps on mode/alliance change and uses the correct wall per alliance |
+| 27 | web/js/world.js | Hive buckets floated under the crossbar, both beacons shared a position and overlapped, bucket interiors were unlit, and the seesaw sagged at rest | Bearing block + hanger struts + pivot saddle, beacons separated and unoccluded, rim/glow added, sag removed so buckets rest at ±22° |
 """
 
 
@@ -1264,6 +1449,7 @@ def main() -> int:
         category_c(sim)
         category_d(sim)
         category_e(sim)
+        category_g(sim)
     except Exception:                                   # noqa: BLE001
         traceback.print_exc()
         while len(SUITE.results) < 250:
@@ -1272,7 +1458,7 @@ def main() -> int:
     if "--python-only" in sys.argv:
         passed = sum(1 for r in SUITE.results if r["pass"])
         print(f"\n=== PYTHON CATEGORIES: {passed}/{len(SUITE.results)} ===")
-        return 0 if passed == len(SUITE.results) == 250 else 1
+        return 0 if passed == len(SUITE.results) == 280 else 1
     category_f()
     elapsed = time.time() - started
     write_report(sim, elapsed)
@@ -1281,7 +1467,7 @@ def main() -> int:
     print("\n" + "=" * 62)
     print(f"  {passed}/{len(SUITE.results)} PASSED ({failed} FAILED)  in {elapsed:.1f}s")
     print("=" * 62)
-    return 0 if failed == 0 and len(SUITE.results) == 300 else 1
+    return 0 if failed == 0 and len(SUITE.results) == 340 else 1
 
 
 if __name__ == "__main__":

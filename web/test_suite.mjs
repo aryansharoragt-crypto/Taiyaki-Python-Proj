@@ -1,9 +1,9 @@
-// BIOBUZZ web app: 50-check Playwright end-to-end suite (Category F).
+// BIOBUZZ web app: 60-check Playwright end-to-end suite (Category F).
 //
 // Run:  node web/test_suite.mjs
 // Prints one [PASS]/[FAIL] line per check, writes /tmp/web_tests.log (plain
 // lines) and /tmp/web_tests.json ({id,name,pass,cause}[]), exits 0 only if
-// all 50 checks pass.
+// all 60 checks pass.
 //
 // The suite needs Chromium's system libraries. They are staged in .qa-libs/ and
 // .sysroot/ inside the repo, so LD_LIBRARY_PATH is extended before launch.
@@ -639,6 +639,165 @@ await T('F-50', 'Escape closes any open editor panel', async () => {
     : fail(`after Escape ${JSON.stringify(after)}`);
 });
 
+
+// =========================================================== K. camera + hive
+const camInfo = () => page.evaluate(() => window.__bio.cameraInfo);
+const resetLook = (mode, first = false) => page.evaluate(([m, f]) => {
+  window.__bio.state.camera = m;
+  window.__bio.state.firstPerson = f;
+  for (const key of ['fp', 'driver', 'chase']) {
+    window.__bio.view[key].yaw = 0;
+    window.__bio.view[key].pitch = 0;
+  }
+}, [mode, first]);
+
+await T('F-51', 'first-person camera mounts at 16" mast height, ahead of the robot', async () => {
+  await resetLook('chase', true);
+  await page.waitForTimeout(250);
+  const info = await camInfo();
+  const rel = await page.evaluate(() => {
+    const r = window.__bio.player();
+    const c = window.__bio.camera.position;
+    return { dx: c.x - r.position.x, dz: c.z - r.position.z, y: c.y };
+  });
+  const offset = Math.hypot(rel.dx, rel.dz);
+  return info.mode === 'first-person' && near(info.pos[1], 16, 0.01) && offset > 4
+    ? true : fail(`y=${info.pos[1]} offset=${offset.toFixed(2)} mode=${info.mode}`);
+});
+
+await T('F-52', 'first-person pitch clamps at -35 deg looking down', async () => {
+  await resetLook('chase', true);
+  for (let i = 0; i < 32; i++) { await key('ArrowDown', 12); }
+  const pitch = (await camInfo()).pitch;
+  return near(pitch, -35, 0.01) ? true : fail(`pitch ${pitch}`);
+});
+
+await T('F-53', 'first-person pitch clamps at +75 deg looking up at the hive', async () => {
+  await resetLook('chase', true);
+  for (let i = 0; i < 32; i++) { await key('ArrowUp', 12); }
+  const pitch = (await camInfo()).pitch;
+  return near(pitch, 75, 0.01) ? true : fail(`pitch ${pitch}`);
+});
+
+await T('F-54', 'I and K keys tilt the first-person view both ways', async () => {
+  await resetLook('chase', true);
+  for (let i = 0; i < 3; i++) await key('i', 40);
+  const up = (await camInfo()).pitch;
+  for (let i = 0; i < 3; i++) await key('k', 40);
+  const back = (await camInfo()).pitch;
+  return up > 6 && back < up - 6 ? true : fail(`pitches ${up} then ${back}`);
+});
+
+await T('F-55', 'R recentres a tilted look camera to forward/level', async () => {
+  await resetLook('chase', true);
+  await page.evaluate(() => { window.__bio.view.fp.yaw = 42; window.__bio.view.fp.pitch = 61; });
+  await key('r', 250);
+  const info = await camInfo();
+  return near(info.yaw, 0, 0.01) && near(info.pitch, 0, 0.01) ? true
+    : fail(`yaw ${info.yaw} pitch ${info.pitch}`);
+});
+
+await T('F-56', 'right-click drag pans yaw and pitch in the right direction', async () => {
+  await resetLook('chase', true);
+  await page.waitForTimeout(150);
+  const res = await page.evaluate(async () => {
+    const cam = window.__bio.camera;
+    const V = cam.position.constructor;
+    const dir0 = cam.getWorldDirection(new V());
+    const right0 = new V().setFromMatrixColumn(cam.matrixWorld, 0);
+    const mk = (type, x, y, button) => new PointerEvent(type, {
+      clientX: x, clientY: y, button, buttons: button === 2 ? 2 : 1,
+      pointerId: 11, pointerType: 'mouse', bubbles: true, cancelable: true });
+    const c = document.getElementById('view');
+    c.dispatchEvent(mk('pointerdown', 600, 380, 2));
+    c.dispatchEvent(mk('pointermove', 720, 450, 2));
+    c.dispatchEvent(mk('pointerup', 720, 450, 2));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const dir1 = cam.getWorldDirection(new V());
+    return { info: window.__bio.cameraInfo, rightDot: dir1.dot(right0), dy: dir1.y - dir0.y };
+  });
+  const looked = Math.abs(res.info.yaw) > 5 && res.info.pitch < -5;
+  const correct = res.rightDot > 0.1 && res.dy < 0;
+  return looked && correct ? true
+    : fail(`yaw ${res.info.yaw.toFixed(1)} pitch ${res.info.pitch.toFixed(1)} ` +
+      `rightDot ${res.rightDot.toFixed(2)} dy ${res.dy.toFixed(2)}`);
+});
+
+await T('F-57', 'orbit wheel zoom clamps between 25" and 260"', async () => {
+  await resetLook('orbit', false);
+  await page.evaluate(() => { window.__bio.orbit.dist = 250; });
+  await page.mouse.move(620, 420);
+  for (let i = 0; i < 8; i++) { await page.mouse.wheel(0, 900); await page.waitForTimeout(30); }
+  const wide = await page.evaluate(() => window.__bio.orbit.dist);
+  await page.evaluate(() => { window.__bio.orbit.dist = 30; });
+  for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -900); await page.waitForTimeout(30); }
+  const close = await page.evaluate(() => window.__bio.orbit.dist);
+  return near(wide, 260, 0.01) && near(close, 25, 0.01) ? true
+    : fail(`max ${wide} min ${close}`);
+});
+
+await T('F-58', 'driver station camera sits behind the active alliance wall at 66"', async () => {
+  await page.evaluate(() => { window.__bio.state.alliance = 'red'; });
+  await resetLook('driver', false);
+  await page.waitForTimeout(250);
+  const red = (await camInfo()).pos;
+  await page.evaluate(() => { window.__bio.state.alliance = 'blue'; });
+  await page.waitForTimeout(250);
+  const blue = (await camInfo()).pos;
+  const redOk = near(red[0], -98, 0.5) && near(red[1], 66, 0.5) && near(red[2], 0, 0.5);
+  const blueOk = near(blue[0], 98, 0.5) && near(blue[1], 66, 0.5) && near(blue[2], 0, 0.5);
+  return redOk && blueOk ? true
+    : fail(`red ${red.map((v) => v.toFixed(1))} blue ${blue.map((v) => v.toFixed(1))}`);
+});
+
+await T('F-59', 'hive cells tilt 22 deg with correct badges, rim and locked cover', async () => {
+  const hive = await page.evaluate(() => {
+    const h = window.__bio.arena.hives.red;
+    const down = h.up === 'north' ? 'south' : 'north';
+    return {
+      tilt: h.tilt, up: h.up, down,
+      upText: h.cells[h.up].beacon.userData.text,
+      downText: h.cells[down].beacon.userData.text,
+      upRim: h.cells[h.up].rim.visible,
+      downCover: h.cells[down].cover.visible,
+      upCover: h.cells[h.up].cover.visible,
+      nectar: h.balls.filter((b) => b.kind === 'nectar').length,
+    };
+  });
+  const ok = near(Math.abs(hive.tilt), 22, 0.01) && hive.upText === 'UP \u2022 OPEN'
+    && hive.downText === 'DOWN \u2022 LOCKED' && hive.upRim && hive.downCover
+    && !hive.upCover && hive.nectar === 3;
+  return ok ? true : fail(JSON.stringify(hive));
+});
+
+await T('F-60', 'hive tips in ~0.35 s, flips the up cell and scores +20', async () => {
+  const res = await page.evaluate(() => new Promise((resolve) => {
+    window.__bioSkipRender = true;
+    const arena = window.__bio.arena;
+    const h = arena.hives.red;
+    h.load = { pollen: 0, nectar: 0 };
+    h.balls.length = 0;
+    h.tipping = false;
+    const tipsBefore = arena.score.red.tips;
+    for (let i = 0; i < 8; i++) {
+      const b = arena.spawnBall('pollen', [h.center.x, h.center.y + 6, h.center.z]);
+      arena.captureBall(b, h, null);
+    }
+    const before = h.up;
+    const t0 = performance.now();
+    const check = () => {
+      if (h.tipping) { requestAnimationFrame(check); return; }
+      window.__bioSkipRender = false;
+      resolve({ ms: Math.round(performance.now() - t0), before, after: h.up,
+        duration: h.tipDuration, tilt: h.tilt, tips: arena.score.red.tips - tipsBefore });
+    };
+    requestAnimationFrame(check);
+  }));
+  const ok = res.before !== res.after && near(Math.abs(res.tilt), 22, 0.01)
+    && near(res.duration, 0.35, 0.001) && res.tips >= 1 && res.ms < 2500;
+  return ok ? true : fail(JSON.stringify(res));
+});
+
 // ------------------------------------------------------------------ report
 const passed = results.filter((r) => r.pass).length;
 console.log(`\nCATEGORY F: ${passed}/${results.length} passed`);
@@ -648,4 +807,4 @@ fs.writeFileSync('/tmp/web_tests.json', JSON.stringify(results, null, 2));
 
 await browser.close();
 if (server) await new Promise((r) => server.close(r));
-process.exit(passed === results.length && results.length === 50 ? 0 : 1);
+process.exit(passed === results.length && results.length === 60 ? 0 : 1);

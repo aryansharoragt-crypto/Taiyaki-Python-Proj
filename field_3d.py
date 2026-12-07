@@ -162,6 +162,8 @@ class HiveSeesaw:
         self.dumped = True
         self.score = 0
         self.tip_count = 0
+        self.tip_elapsed = 0.0
+        self.tip_from = 0.0
         self.capture_hold = 0.0
         self.balls: list[physics_3d.Ball] = []
         self.load = {"pollen": 0, "nectar": 0}
@@ -173,6 +175,8 @@ class HiveSeesaw:
         self.cell_geometry: Dict[str, Entity] = {}
         self.beacons: Dict[str, Text] = {}
         self.glow: Dict[str, Entity] = {}
+        self.covers: Dict[str, Entity] = {}
+        self.rims: Dict[str, Entity] = {}
         self.probes: Dict[str, Entity] = {}
         self.cell_bodies: Dict[str, physics_3d.KinematicBody] = {}
         self._build()
@@ -186,6 +190,10 @@ class HiveSeesaw:
                rotation=(0, 0, 90), color=color.hex(config.DARK_METAL))
         Entity(parent=self.root, model="sphere", scale=2.4,
                color=color.hex(config.TRUSS))
+        # bearing saddle: ties both buckets to the axle so nothing floats
+        plate(self.root, (4.0, 3.2, 3.2), (0, 0, 0), config.DARK_METAL)
+        for sign in (1.0, -1.0):
+            plate(self.root, (3.4, 1.4, 6.4), (0, 0.1, sign * 5.4), config.TRUSS)
 
         for side, sign in ((self.NORTH, 1.0), (self.SOUTH, -1.0)):
             root = Entity(parent=self.root, name=f"cell_{self.alliance}_{side}")
@@ -224,6 +232,23 @@ class HiveSeesaw:
             apriltag(cell, (0, walls * 0.55, sign * (depth * 0.5 + config.CELL_WALL + 0.12)),
                      size=5.6, tag_id=11 if self.alliance == "blue" else 12,
                      rotation=(0, 0 if sign > 0 else 180, 0))
+
+            # closed lid: only shown on the DOWN cell so shots visibly bounce
+            cover = plate(cell, (width - 0.8, 0.7, depth - 0.8),
+                          (0, walls + 0.35, 0), config.DARK_METAL, alpha=0.95)
+            self.covers[side] = cover
+            cover.enabled = False
+            # glowing rim: only shown on the UP cell so the open bucket reads
+            rim = []
+            for rx, rz, sx, sz in ((0, depth * 0.5, width, 0.9),
+                                   (0, -depth * 0.5, width, 0.9),
+                                   (width * 0.5, 0, 0.9, depth),
+                                   (-width * 0.5, 0, 0.9, depth)):
+                rim.append(plate(cell, (sx, 0.7, sz), (rx, walls + 0.9, rz),
+                                 config.HIVE_UP_COLOR))
+            for piece in rim:
+                piece.enabled = False
+            self.rims[side] = rim
 
             # glowing UP / DOWN beacon above the cell
             glow_color = config.HIVE_UP_COLOR
@@ -308,6 +333,8 @@ class HiveSeesaw:
         self.tipping = True
         self.dumped = False
         self.capture_hold = 0.0
+        self.tip_elapsed = 0.0
+        self.tip_from = self.tilt
         flip = 1.0 if self.up_side == self.NORTH else -1.0
         # rotate through the axle to the opposite stop
         self.target_tilt = flip * (config.CELL_TILT_DEG + config.CELL_SAG_DEG)
@@ -332,8 +359,11 @@ class HiveSeesaw:
     # -- per-frame ---------------------------------------------------------
     def update(self, dt: float) -> None:
         if self.tipping and not self.dumped:
-            self.tilt += (self.target_tilt - self.tilt) * min(1.0, dt * 5.5)
-            if abs(self.tilt - self.target_tilt) < 0.6:
+            self.tip_elapsed += dt
+            progress = min(1.0, self.tip_elapsed / max(1e-3, config.TIP_TIME))
+            eased = progress * progress * (3.0 - 2.0 * progress)
+            self.tilt = self.tip_from + (self.target_tilt - self.tip_from) * eased
+            if progress >= 1.0:
                 self.tilt = self.target_tilt
                 self._finish_dump()
         else:
@@ -369,6 +399,11 @@ class HiveSeesaw:
             is_up = side == self.up_side and not self.tipping
             beacon = self.beacons[side]
             glow = self.glow[side]
+            cover = self.covers.get(side)
+            if cover is not None:
+                cover.enabled = not is_up
+            for piece in self.rims.get(side, ()):
+                piece.enabled = is_up
             if is_up:
                 beacon.text = "UP • OPEN"
                 beacon.color = color.hex(config.HIVE_UP_COLOR)
@@ -398,6 +433,7 @@ class HiveSeesaw:
         self.balls.clear()
         self.tipping = False
         self.dumped = True
+        self.tip_elapsed = 0.0
         self.tilt = 0.0
         self.up_side = config.hive_start_up_side(self.alliance)
         self._apply_tilt(force=True)

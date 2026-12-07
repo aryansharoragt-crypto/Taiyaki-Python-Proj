@@ -65,11 +65,43 @@ const state = {
   javaRunning: false,
 };
 
+// Free-orbit rig: pivot is the field centre at hive height (72", 18", 72").
+const ORBIT_MIN = 25, ORBIT_MAX = 260;
 const orbit = {
-  target: new THREE.Vector3(0, 8, 0),
+  target: new THREE.Vector3(0, 18, 0),
   yaw: 0.55, pitch: 0.62, dist: 250,
   dragging: false, lastX: 0, lastY: 0,
 };
+
+// Look rig shared by the first-person, driver-station and chase cameras.
+// yaw/pitch are offsets in degrees; pitch is clamped per mode.
+const FP_PITCH_MIN = -35, FP_PITCH_MAX = 75;
+const FOV_MIN = 30, FOV_MAX = 85;
+const view = {
+  fp: { yaw: 0, pitch: 0 },
+  driver: { yaw: 0, pitch: 0 },
+  chase: { yaw: 0, pitch: 0 },
+  fov: { fp: 70, driver: 50, chase: 60, orbit: 60 },
+  dragging: false, panning: false, lastX: 0, lastY: 0, lastDown: 0,
+};
+
+function activeLook() {
+  if (state.firstPerson && state.camera === 'chase') return view.fp;
+  if (state.camera === 'driver') return view.driver;
+  if (state.camera === 'chase') return view.chase;
+  return null;
+}
+
+function clampLookPitch(look, value) {
+  if (look === view.fp) return clamp(value, FP_PITCH_MIN, FP_PITCH_MAX);
+  return clamp(value, -70, 45);
+}
+
+function recenterLook() {
+  const look = activeLook();
+  if (look) { look.yaw = 0; look.pitch = 0; }
+  toast('LOOK RECENTRED');
+}
 
 const player = () => robots.find((r) => r.role === 'human') || robots[0];
 
@@ -181,8 +213,36 @@ window.addEventListener('keydown', (ev) => {
     case 'o': togglePanel('java'); break;
     case 'j': runJava(); break;
     case 'escape': closePanels(); break;
-    case 'r': { const r = player(); r.intake = !r.intake;
-      toast(`INTAKE ${r.intake ? 'ON' : 'OFF'}`); break; }
+    case 'r': {
+      // In a look camera R recentres the view; otherwise it toggles intake.
+      if (activeLook()) { recenterLook(); break; }
+      const r = player(); r.intake = !r.intake;
+      toast(`INTAKE ${r.intake ? 'ON' : 'OFF'}`); break;
+    }
+    case 'i': { const look = activeLook();
+      if (look) { look.pitch = clampLookPitch(look, look.pitch + 4); }
+      else { orbit.pitch = clamp(orbit.pitch + 0.06, 0.08, 1.45); }
+      break; }
+    case 'k': { const look = activeLook();
+      if (look) { look.pitch = clampLookPitch(look, look.pitch - 4); }
+      else { orbit.pitch = clamp(orbit.pitch - 0.06, 0.08, 1.45); }
+      break; }
+    case 'arrowup': case 'arrowdown': case 'arrowleft': case 'arrowright': {
+      ev.preventDefault();
+      const look = activeLook();
+      if (look) {
+        if (k === 'arrowup') look.pitch = clampLookPitch(look, look.pitch + 4);
+        else if (k === 'arrowdown') look.pitch = clampLookPitch(look, look.pitch - 4);
+        else if (k === 'arrowleft') look.yaw += 4;
+        else look.yaw -= 4;
+      } else {
+        if (k === 'arrowup') orbit.pitch = clamp(orbit.pitch + 0.06, 0.08, 1.45);
+        else if (k === 'arrowdown') orbit.pitch = clamp(orbit.pitch - 0.06, 0.08, 1.45);
+        else if (k === 'arrowleft') orbit.yaw += 0.06;
+        else orbit.yaw -= 0.06;
+      }
+      break;
+    }
     case 'f': extractFlower(); break;
     case 'h': feedNectar(); break;
     case 'p': requestPark(); break;
@@ -198,30 +258,71 @@ window.addEventListener('keyup', (ev) => {
   if (mapped) held[mapped] = 0;
 });
 
+// Right-drag looks around in every camera; middle / Shift+left pans the orbit.
+canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 canvas.addEventListener('pointerdown', (ev) => {
-  canvas.setPointerCapture(ev.pointerId);
-  if (state.setupOpen) {
+  try { canvas.setPointerCapture(ev.pointerId); } catch (err) { /* synthetic event */ }
+  if (state.setupOpen && ev.button === 0) {
     placeRobotAtPointer(ev);
     return;
   }
-  orbit.dragging = true;
-  orbit.lastX = ev.clientX;
-  orbit.lastY = ev.clientY;
+  if (ev.button === 2) {
+    const now = performance.now();
+    if (now - view.lastDown < 320) recenterLook();
+    view.lastDown = now;
+    view.dragging = true;
+  } else if (ev.button === 1 || (ev.button === 0 && ev.shiftKey && !state.firstPerson)) {
+    view.panning = true;
+  } else if (ev.button === 0 && !state.setupOpen) {
+    view.dragging = true;
+  } else {
+    return;
+  }
+  view.lastX = ev.clientX;
+  view.lastY = ev.clientY;
 });
 canvas.addEventListener('pointermove', (ev) => {
-  if (state.setupOpen && ev.buttons) { placeRobotAtPointer(ev); return; }
-  if (!orbit.dragging) return;
-  const dx = ev.clientX - orbit.lastX;
-  const dy = ev.clientY - orbit.lastY;
-  orbit.lastX = ev.clientX;
-  orbit.lastY = ev.clientY;
-  orbit.yaw -= dx * 0.005;
-  orbit.pitch = clamp(orbit.pitch + dy * 0.005, 0.08, 1.45);
+  if (state.setupOpen && ev.buttons && ev.button === -1) { placeRobotAtPointer(ev); return; }
+  if (view.panning) {
+    const dx = ev.clientX - view.lastX;
+    const dy = ev.clientY - view.lastY;
+    view.lastX = ev.clientX;
+    view.lastY = ev.clientY;
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    orbit.target.addScaledVector(right, -dx * orbit.dist * 0.0016);
+    orbit.target.addScaledVector(up, dy * orbit.dist * 0.0016);
+    return;
+  }
+  if (!view.dragging) return;
+  const dx = ev.clientX - view.lastX;
+  const dy = ev.clientY - view.lastY;
+  view.lastX = ev.clientX;
+  view.lastY = ev.clientY;
+  const look = activeLook();
+  if (look) {
+    // Drag right looks right, drag down looks down.
+    look.yaw = (look.yaw - dx * 0.18) % 360;
+    look.pitch = clampLookPitch(look, look.pitch - dy * 0.16);
+  } else {
+    orbit.yaw -= dx * 0.005;
+    orbit.pitch = clamp(orbit.pitch + dy * 0.005, 0.08, 1.45);
+  }
 });
-canvas.addEventListener('pointerup', () => { orbit.dragging = false; });
-canvas.addEventListener('wheel', (ev) => {
+const endDrag = () => { view.dragging = false; view.panning = false; orbit.dragging = false; };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+window.addEventListener('wheel', (ev) => {
+  // Panels scroll normally; the 3D view zooms wherever the pointer is.
+  if (ev.target && ev.target.closest && ev.target.closest('.panel')) return;
   ev.preventDefault();
-  orbit.dist = clamp(orbit.dist * (ev.deltaY > 0 ? 1.09 : 0.92), 40, 520);
+  const look = activeLook();
+  if (look) {
+    const key = state.firstPerson ? 'fp' : state.camera;
+    view.fov[key] = clamp(view.fov[key] + (ev.deltaY > 0 ? 3 : -3), FOV_MIN, FOV_MAX);
+  } else {
+    orbit.dist = clamp(orbit.dist * (ev.deltaY > 0 ? 1.09 : 0.92), ORBIT_MIN, ORBIT_MAX);
+  }
 }, { passive: false });
 
 const ray = new THREE.Raycaster();
@@ -310,6 +411,8 @@ function toggleAlliance() {
 function cycleCamera() {
   const order = ['orbit', 'driver', 'chase'];
   state.camera = order[(order.indexOf(state.camera) + 1) % order.length];
+  // Cycling away from the chase camera leaves first-person mode behind.
+  state.firstPerson = false;
   state.firstPerson = false;
   toast(state.camera.toUpperCase());
 }
@@ -714,33 +817,93 @@ function aiUpdate(dt) {
 }
 
 // ---------------------------------------------------------------- camera
-function updateCamera(dt) {
+// World-space mount points for the fixed viewpoints (field coords -> world).
+const driverEye = (alliance) => new THREE.Vector3(...fw(alliance === 'red' ? -26 : 170, 72, 66));
+const HIVE_AIM = new THREE.Vector3(...fw(72, 72, 24));   // driver look-at (72", 24", 72")
+const CHASE_BACK = 34, CHASE_UP = 26;
+
+const _dir = new THREE.Vector3();
+function lookDir(yawDeg, pitchDeg) {
+  const y = THREE.MathUtils.degToRad(yawDeg);
+  const p = THREE.MathUtils.degToRad(pitchDeg);
+  return _dir.set(Math.sin(y) * Math.cos(p), Math.sin(p), Math.cos(y) * Math.cos(p)).clone();
+}
+
+function baseLookAngles(from, to) {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  const yaw = THREE.MathUtils.radToDeg(Math.atan2(dx, dz));
+  const flat = Math.hypot(dx, dz);
+  const pitch = THREE.MathUtils.radToDeg(Math.atan2(dy, flat));
+  return { yaw, pitch };
+}
+
+let lastCameraKey = '';
+// Pure camera solve: where the active viewpoint wants to be and what it
+// wants to look at. Kept separate from updateCamera so __bio.cameraInfo can
+// report live values even on a slow frame.
+function solveCamera() {
   const r = player();
-  let pos, look;
-  if (state.camera === 'driver') {
-    const red = state.alliance === 'red';
-    pos = new THREE.Vector3(red ? -104 : 104, 74, red ? -74 : 74);
-    look = new THREE.Vector3(red ? 6 : -6, 22, red ? 6 : -6);
+  let pos, target;
+  if (state.firstPerson && state.camera === 'chase') {
+    // Mast/driver-cam: 16" up, just ahead of the chassis so the robot's own
+    // body and hopper never block the view. Full -35..+75 pitch.
+    const f = r.forward();
+    pos = r.position.clone().addScaledVector(f, 9).setY(16);
+    target = pos.clone().addScaledVector(lookDir(r.yaw + view.fp.yaw, view.fp.pitch), 120);
+  } else if (state.camera === 'driver') {
+    pos = driverEye(state.alliance);
+    const base = baseLookAngles(pos, HIVE_AIM);
+    target = pos.clone().addScaledVector(
+      lookDir(base.yaw + view.driver.yaw, base.pitch + view.driver.pitch), 200);
   } else if (state.camera === 'chase') {
     const f = r.forward();
-    if (state.firstPerson) {
-      pos = r.position.clone().addScaledVector(f, 3).setY(22.5);
-      const v = r.launchVelocity().normalize();
-      look = pos.clone().addScaledVector(v, 90);
-    } else {
-      pos = r.position.clone().addScaledVector(f, -38).setY(26);
-      look = r.position.clone().addScaledVector(f, 16).setY(9);
-    }
+    pos = r.position.clone().addScaledVector(f, -CHASE_BACK).setY(CHASE_UP);
+    const aim = r.position.clone().addScaledVector(f, 22).setY(10);
+    const base = baseLookAngles(pos, aim);
+    // Bias the aim down to the spec's -18 deg while keeping the robot and the
+    // hive ahead in frame; right-drag adds an orbit offset on top.
+    target = pos.clone().addScaledVector(
+      lookDir(base.yaw + view.chase.yaw, clamp(base.pitch - 2 + view.chase.pitch, -80, 20)),
+      140);
   } else {
+    const cp = Math.cos(orbit.pitch);
     pos = new THREE.Vector3(
-      Math.sin(orbit.yaw) * orbit.dist * Math.cos(orbit.pitch),
+      Math.sin(orbit.yaw) * orbit.dist * cp,
       Math.sin(orbit.pitch) * orbit.dist,
-      Math.cos(orbit.yaw) * orbit.dist * Math.cos(orbit.pitch),
+      Math.cos(orbit.yaw) * orbit.dist * cp,
     ).add(orbit.target);
-    look = orbit.target.clone();
+    target = orbit.target.clone();
   }
-  camera.position.lerp(pos, Math.min(1, dt * 6));
-  camera.lookAt(look);
+  return { pos, target };
+}
+
+function updateCamera(dt) {
+  const cameraKey = (state.firstPerson ? 'fp' : state.camera) + ':' + state.alliance;
+  const modeChanged = cameraKey !== lastCameraKey;
+  lastCameraKey = cameraKey;
+  const { pos, target } = solveCamera();
+  // Fixed viewpoints snap on a mode change; first person never lags (the view
+  // would swim inside the robot). Chase/orbit keep their damping.
+  if (modeChanged || state.firstPerson) camera.position.copy(pos);
+  else camera.position.lerp(pos, Math.min(1, dt * 6));
+  camera.lookAt(target);
+  const fovKey = state.firstPerson ? 'fp' : (state.camera === 'orbit' ? 'orbit' : state.camera);
+  const wantedFov = view.fov[fovKey] || 60;
+  if (Math.abs(camera.fov - wantedFov) > 0.01) {
+    camera.fov += (wantedFov - camera.fov) * Math.min(1, dt * 8);
+    camera.updateProjectionMatrix();
+  }
+  const look = activeLook();
+  window.__bioCamera = {
+    mode: state.firstPerson ? 'first-person' : state.camera,
+    firstPerson: state.firstPerson,
+    yaw: look ? look.yaw : THREE.MathUtils.radToDeg(orbit.yaw),
+    pitch: look ? look.pitch : THREE.MathUtils.radToDeg(orbit.pitch),
+    dist: orbit.dist,
+    fov: camera.fov,
+    pos: [camera.position.x, camera.position.y, camera.position.z],
+    target: [target.x, target.y, target.z],
+  };
 }
 
 // ---------------------------------------------------------------- modes
@@ -881,4 +1044,21 @@ requestAnimationFrame(frame);
 
 // Read-only handle for the automated QA suite (web/test_suite.mjs). It exposes
 // live state and never drives gameplay on its own.
-window.__bio = { state, robots, arena, setup, camera, orbit, player, applySetup, held, CFG };
+window.__bio = { state, robots, arena, setup, camera, orbit, view, player, applySetup, held,
+  CFG,
+  // Live view of the camera rig: solved from state on read, so a check never
+  // reads a stale frame on a slow GPU.
+  get cameraInfo() {
+    const { pos, target } = solveCamera();
+    const look = activeLook();
+    const fovKey = state.firstPerson ? 'fp' : (state.camera === 'orbit' ? 'orbit' : state.camera);
+    return { ...window.__bioCamera,
+      mode: state.firstPerson ? 'first-person' : state.camera,
+      firstPerson: state.firstPerson,
+      yaw: look ? look.yaw : THREE.MathUtils.radToDeg(orbit.yaw),
+      pitch: look ? look.pitch : THREE.MathUtils.radToDeg(orbit.pitch),
+      dist: orbit.dist,
+      fov: view.fov[fovKey] || 60,
+      pos: [pos.x, pos.y, pos.z],
+      target: [target.x, target.y, target.z] };
+  } };
