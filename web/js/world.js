@@ -481,7 +481,10 @@ export class Arena {
       cell.add(tag);
       // beacon
       const beacon = makeLabel('UP \u2022 OPEN', '#39ff9e', 3.2);
-      beacon.position.set(0, C.wallH + 6.5, sign * (C.d / 2 + 1.5));
+      // The two hives line up along the driver sight line, so the far hive's
+      // badges ride higher: both sets stay readable from either driver station.
+      beacon.position.set(0, C.wallH + (alliance === 'blue' ? 13.5 : 6.5),
+        sign * (C.d / 2 + 1.5));
       beacon.material.depthTest = false;
       beacon.renderOrder = 20;
       beacon.userData.text = 'UP \u2022 OPEN';
