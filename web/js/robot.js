@@ -33,7 +33,8 @@ export class Robot {
   }
 
   defaultPose() {
-    return this.alliance === 'red' ? [5.6, 128, 90] : [138.4, 16, 270];
+    // 9.5in from the wall keeps a 15in chassis clear of the perimeter wall.
+    return this.alliance === 'red' ? [9.5, 128, 90] : [134.5, 16, 270];
   }
 
   // ---------------------------------------------------------------- model
@@ -157,6 +158,7 @@ export class Robot {
       material: this.arena.robotMat,
       fixedRotation: true,
       linearDamping: 0.0,
+      allowSleep: false,   // a sleeping chassis ignores new velocities
     });
     this.body.position.set(this.group.position.x, 8.6, this.group.position.z);
     this.arena.physics.addBody(this.body);
@@ -170,6 +172,7 @@ export class Robot {
   }
 
   setPose(x, z, heading) {
+    if (this.body) this.body.wakeUp();
     this.x = x; this.z = z;
     this.yaw = ((heading % 360) + 360) % 360;
     const p = fw(x, z, 0);
@@ -195,6 +198,7 @@ export class Robot {
   // ---------------------------------------------------------------- drive
   drive(dt, input) {
     if (!this.body) return;
+    if (this.body.sleepState === 2) this.body.wakeUp();
     const c = this.cfg;
     const speed = c.maxSpeed * (input.boost ? 1.35 : 1);
     const fwd = this.forward();

@@ -61,7 +61,7 @@ WALL_ALPHA = 0.42
 WALL_FRAME_COLOR = "#8f98a3"
 POLYCARB_COLOR = "#bfe9ff"
 CORNER_GUSSET = 9.0
-CONTAINMENT_HEIGHT = 52.0   # invisible upper walls keep missed shots in play
+CONTAINMENT_HEIGHT = 144.0  # full-height invisible walls: no ball may leave the arena
 TAPE_WIDTH = 2.0
 FIELD_EDGE_MARGIN = 1.0
 
@@ -81,6 +81,8 @@ GARDENS: Dict[str, Tuple[float, float, float, float]] = {
 }
 GARDEN_POINTS = 1
 GARDEN_POLLEN = 4
+AUTO_LEAVE_POINTS = 3
+AUTO_LEAVE_DISTANCE = 24.0
 AUTO_PARK_POINTS = 5
 TELEOP_PARK_POINTS = 5
 
@@ -115,6 +117,7 @@ HIVE_POINTS = 20
 TIP_NECTAR = 3
 TIP_POLLEN = 3
 TIP_POLLEN_ONLY = 8
+TIP_NECTAR_ONLY = 5        # a hive that somehow collects 5 nectar tips as well
 NECTAR_PER_HIVE = 3
 
 # --------------------------------------------------------------------------

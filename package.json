@@ -1,0 +1,20 @@
+{
+  "name": "11964630e899b7ac757a281b",
+  "version": "1.0.0",
+  "description": "A true 3D, 1:1 CAD-scale simulator of the FIRST Tech Challenge **BIOBUZZ** field, built with **Python + Ursina / Panda3D** and a real Bullet rigid-body world.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "playwright": "^1.65.2",
+    "pngjs": "^7.0.0"
+  }
+}

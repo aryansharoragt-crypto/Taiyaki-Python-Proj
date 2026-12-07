@@ -746,6 +746,10 @@ class RobotAutoDriver:
             direction = 1.0 if command["inches"] >= 0 else -1.0
             controls.strafe = max(-1.0, min(1.0, abs(remaining) / 12.0)) * direction * \
                 max(0.12, min(1.0, command["power"]))
+            # alliance mirroring: +strafe is field-east for BLUE and field-west
+            # for RED, so the same autonomous works from either wall.
+            if self.alliance == "red":
+                controls.strafe *= -1.0
         elif kind == "turn":
             error = (self._start_yaw + command["degrees"] - self.robot.yaw + 180.0) % 360.0 - 180.0
             controls.turn = max(-1.0, min(1.0, error / 8.0)) * max(0.15, command["power"])
@@ -808,13 +812,13 @@ class RobotAutoDriver:
             target = hive.cell_roots[hive.up_side].getPos(scene)
             finished = self.robot.aim_at(target) or self._timer > 2.5
         elif kind == "park":
-            self.robot.parked = True
             self.sim.notify_park(self.alliance)
             finished = True
         elif kind == "intake":
             self.robot.intake_active = bool(command.get("on"))
             finished = True
         elif kind == "stop":
+            self.motors.clear()
             self.robot.velocity = self.robot.velocity * 0.0
             finished = True
         else:
@@ -857,7 +861,11 @@ class OpModeRunner:
             "toRadians": math.radians, "toDegrees": math.degrees,
             "Pose": Pose,
         }
-        code = compile(program.python_source, f"<onbot:{name}>", "exec")
+        try:
+            code = compile(program.python_source, f"<onbot:{name}>", "exec")
+        except SyntaxError as error:
+            raise JavaSourceError(
+                f"Java could not be translated: {error.msg} (line {error.lineno})") from error
         exec(code, namespace)  # noqa: S102 - sandboxed user program, by design
         self.program = program
         self.namespace = namespace

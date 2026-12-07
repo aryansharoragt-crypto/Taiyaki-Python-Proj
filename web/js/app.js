@@ -78,20 +78,20 @@ const setup = {
   count: 4,
   selected: 0,
   rows: [
-    { role: 'human', x: 5.6, z: 128, heading: 90 },
-    { role: 'ai', x: 5.6, z: 112, heading: 90 },
-    { role: 'ai', x: 138.4, z: 16, heading: 270 },
-    { role: 'off', x: 138.4, z: 32, heading: 270 },
+    { role: 'human', x: 9.5, z: 128, heading: 90 },
+    { role: 'ai', x: 9.5, z: 112, heading: 90 },
+    { role: 'ai', x: 134.5, z: 16, heading: 270 },
+    { role: 'off', x: 134.5, z: 32, heading: 270 },
   ],
 };
 
 const WALL_PRESETS = {
-  'red-30': { x: 5.6, z: 30, heading: 90 },
-  'red-72': { x: 5.6, z: 72, heading: 90 },
-  'red-110': { x: 5.6, z: 110, heading: 90 },
-  'blue-30': { x: 138.4, z: 30, heading: 270 },
-  'blue-72': { x: 138.4, z: 72, heading: 270 },
-  'blue-110': { x: 138.4, z: 110, heading: 270 },
+  'red-30': { x: 9.5, z: 30, heading: 90 },
+  'red-72': { x: 9.5, z: 72, heading: 90 },
+  'red-110': { x: 9.5, z: 110, heading: 90 },
+  'blue-30': { x: 134.5, z: 30, heading: 270 },
+  'blue-72': { x: 134.5, z: 72, heading: 270 },
+  'blue-110': { x: 134.5, z: 110, heading: 270 },
 };
 
 function legalSpawn(x, z) {
@@ -180,6 +180,7 @@ window.addEventListener('keydown', (ev) => {
     case 'b': togglePanel('builder'); break;
     case 'o': togglePanel('java'); break;
     case 'j': runJava(); break;
+    case 'escape': closePanels(); break;
     case 'r': { const r = player(); r.intake = !r.intake;
       toast(`INTAKE ${r.intake ? 'ON' : 'OFF'}`); break; }
     case 'f': extractFlower(); break;
@@ -323,6 +324,14 @@ function cycleMode() {
   toast(`MODE ${state.mode.toUpperCase()}`);
 }
 
+function closePanels() {
+  for (const which of ['setup', 'builder', 'java']) {
+    const open = which === 'setup' ? state.setupOpen
+      : which === 'builder' ? state.builderOpen : state.javaOpen;
+    if (open) togglePanel(which);
+  }
+}
+
 function togglePanel(which) {
   if (which === 'setup') {
     state.setupOpen = !state.setupOpen;
@@ -421,10 +430,10 @@ document.querySelectorAll('[data-act]').forEach((b) => {
 $('setup-apply').addEventListener('click', () => { applySetup(true); });
 $('setup-reset').addEventListener('click', () => {
   setup.rows = [
-    { role: 'human', x: 5.6, z: 128, heading: 90 },
-    { role: 'ai', x: 5.6, z: 112, heading: 90 },
-    { role: 'ai', x: 138.4, z: 16, heading: 270 },
-    { role: 'off', x: 138.4, z: 32, heading: 270 },
+    { role: 'human', x: 9.5, z: 128, heading: 90 },
+    { role: 'ai', x: 9.5, z: 112, heading: 90 },
+    { role: 'ai', x: 134.5, z: 16, heading: 270 },
+    { role: 'off', x: 134.5, z: 32, heading: 270 },
   ];
   setup.count = 4;
   applySetup(false);
@@ -781,9 +790,11 @@ let last = performance.now();
 let fpsAcc = 0, fpsN = 0;
 
 function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.05, raw);
   last = now;
-  fpsAcc += dt; fpsN++;
+  // fps must come from the real frame time, not the clamped physics step.
+  fpsAcc += raw; fpsN++;
   if (fpsAcc > 0.5) { state.fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0; }
 
   const r = player();
@@ -793,13 +804,22 @@ function frame(now) {
     turn: held.d - held.a,
     boost: !!held.shift,
   };
-  if (r.role === 'human' && !state.setupOpen) r.drive(dt, human);
-  for (const robot of robots) {
-    if (!robot.group.visible) continue;
-    if (robot.role === 'human' && !state.setupOpen) robot.updateAuto(dt);
-    else if (robot.role === 'java') robot.updateAuto(dt);
+  if (state.setupOpen) {
+    // Setup mode is a placement sandbox: freeze every robot so a spawn stays
+    // exactly where it was clicked until APPLY & RESTART.
+    for (const robot of robots) {
+      if (robot.body) robot.body.velocity.set(0, 0, 0);
+    }
+  } else {
+    // Hand control back to the driver only when no OpMode command owns the robot.
+    if (r.role === 'human' && !(state.javaRunning && r.auto)) r.drive(dt, human);
+    for (const robot of robots) {
+      if (!robot.group.visible) continue;
+      if (robot.role === 'human') robot.updateAuto(dt);
+      else if (robot.role === 'java') robot.updateAuto(dt);
+    }
+    aiUpdate(dt);
   }
-  aiUpdate(dt);
   arena.physics.step(1 / 240, dt, 8);
   arena.update(dt);
 
@@ -835,7 +855,8 @@ function frame(now) {
     state.toastT -= dt;
     if (state.toastT <= 0) $('toast').classList.remove('show');
   }
-  renderer.render(scene, camera);
+  // __bioSkipRender lets the QA harness run the simulation without GPU work.
+  if (!window.__bioSkipRender) renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 
@@ -857,3 +878,7 @@ renderSetup();
 syncBuilder();
 updateHud();
 requestAnimationFrame(frame);
+
+// Read-only handle for the automated QA suite (web/test_suite.mjs). It exposes
+// live state and never drives gameplay on its own.
+window.__bio = { state, robots, arena, setup, camera, orbit, player, applySetup, held, CFG };

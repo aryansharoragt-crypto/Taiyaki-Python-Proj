@@ -231,3 +231,7 @@ shot_*.png
 .vercel
 
 .vercel/
+
+# QA harness deps and staged system libraries
+node_modules/
+.qa-libs/

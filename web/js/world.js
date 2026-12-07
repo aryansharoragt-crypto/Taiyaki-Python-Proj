@@ -38,8 +38,10 @@ export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // ---------------------------------------------------------------- helpers
 const M = {};
 function mat(color, opts = {}) {
-  const key = 'm' + color + JSON.stringify(opts);
-  if (!M[key]) M[key] = new THREE.MeshStandardMaterial({ color, ...opts });
+  // `shadow` is a build hint for addBox/addCyl, not a material property.
+  const { shadow, ...materialOpts } = opts;
+  const key = 'm' + color + JSON.stringify(materialOpts);
+  if (!M[key]) M[key] = new THREE.MeshStandardMaterial({ color, ...materialOpts });
   return M[key];
 }
 const boxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -149,8 +151,10 @@ export class Arena {
       { friction: 0.28, restitution: 0.62 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.ballMat, this.ballMat,
       { friction: 0.2, restitution: 0.6 }));
+    // Traction is modelled in Robot.drive(), so the chassis must not be held
+    // back by floor friction: any non-zero value here pins the robot in place.
     world.addContactMaterial(new CANNON.ContactMaterial(this.groundMat, this.robotMat,
-      { friction: 0.02, restitution: 0.0 }));
+      { friction: 0.0, restitution: 0.0 }));
     world.addContactMaterial(new CANNON.ContactMaterial(this.ballMat, this.robotMat,
       { friction: 0.2, restitution: 0.25 }));
     this.physics = world;

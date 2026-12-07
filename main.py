@@ -195,7 +195,7 @@ class Simulation:
         self.field = field_3d.Field3D(self.physics)
         self.robots: list[Robot3D] = []
         self.ai: list[AIController] = []
-        self.score = {alliance: {"hive": 0, "garden": 0, "park": 0}
+        self.score = {alliance: {"hive": 0, "garden": 0, "park": 0, "leave": 0}
                       for alliance in ("blue", "red")}
         self.player_alliance = "blue"
         self.mode = "free_play"
@@ -203,8 +203,7 @@ class Simulation:
         self.phase_timer = 0.0
         self.match_running = False
         self.intake_cooldown = 0.0
-        self.hp_tray = {"blue": config.HP_NECTAR_PER_ALLIANCE,
-                        "red": config.HP_NECTAR_PER_ALLIANCE}
+        self.hp_tray = {a: len(self.field.trays[a]) for a in ("blue", "red")}
         self.hp_cooldown = 0.0
         self.extract_cooldown = 0.0
         self.arc_enabled = True
@@ -374,12 +373,18 @@ class Simulation:
             robot.role = entry["role"]
             robot.set_active(active)
             if active:
+                margin = 0.5 * math.hypot(robot.config.width, robot.config.length) + 1.2
+                entry["x"] = max(margin, min(config.FIELD_SIZE - margin, entry["x"]))
+                entry["z"] = max(margin, min(config.FIELD_SIZE - margin, entry["z"]))
+                entry["heading"] = entry["heading"] % 360.0
                 robot.teleport(entry["x"], entry["z"], entry["heading"])
                 robot.velocity = Vec3(0, 0, 0)
                 robot.angular_velocity = 0.0
+        self._separate_robots()
         for alliance in ("blue", "red"):
-            self.score[alliance] = {"hive": 0, "garden": 0, "park": 0}
-        self.hp_tray = {a: config.HP_NECTAR_PER_ALLIANCE for a in ("blue", "red")}
+            self.score[alliance] = {"hive": 0, "garden": 0, "park": 0, "leave": 0}
+        self.field.reset_trays()
+        self.hp_tray = {a: len(self.field.trays[a]) for a in ("blue", "red")}
         summary = "  ".join(
             f"{r.label_text}:{config.SETUP_ROLE_LABEL[r.role].split()[0]}"
             for r in self.robots if r.active)
@@ -499,7 +504,7 @@ class Simulation:
             self.builder_panel.set_visible(False)
         self.mode = mode
         if mode in ("timed_match", "scrimmage"):
-            self.score = {alliance: {"hive": 0, "garden": 0, "park": 0}
+            self.score = {alliance: {"hive": 0, "garden": 0, "park": 0, "leave": 0}
                           for alliance in ("blue", "red")}
             self.phase = "auto"
             self.phase_timer = config.AUTO_TIME
@@ -545,6 +550,12 @@ class Simulation:
     def _evaluate_park(self, phase: str) -> None:
         points = config.AUTO_PARK_POINTS if phase == "AUTO" else config.TELEOP_PARK_POINTS
         for robot in self.robots:
+            if phase == "AUTO" and robot.active:
+                travelled = (robot.position - robot.spawn_position).length()
+                if travelled >= config.AUTO_LEAVE_DISTANCE:
+                    self.score[robot.alliance]["leave"] += config.AUTO_LEAVE_POINTS
+                    self.hud.toast(f"{robot.label_text} auto leave +{config.AUTO_LEAVE_POINTS}",
+                                   config.FIELD_LINE)
             zone = self.field.loading_zone_for_point(robot.position)
             if zone == robot.alliance:
                 robot.parked = True
@@ -621,15 +632,12 @@ class Simulation:
             self.hud.toast(f"No nectar left in the {alliance.upper()} tray",
                            config.HIVE_DOWN_COLOR)
             return
-        self.hp_tray[alliance] -= 1
+        if self.field.take_tray_ball(alliance) is None:
+            self.hud.toast(f"No nectar left in the {alliance.upper()} tray",
+                           config.HIVE_DOWN_COLOR)
+            return
+        self.hp_tray[alliance] = len(self.field.trays[alliance])
         self.hp_cooldown = config.HP_FEED_COOLDOWN
-        rect = self.field.loading_zones[alliance]
-        x = (rect[0] + rect[1]) * 0.5
-        z = (rect[2] + rect[3]) * 0.5
-        position = config.field_to_world(x, z, 16.0)
-        direction = 1.0 if alliance == "blue" else -1.0
-        self.physics.spawn_ball("nectar", position,
-                                velocity=Vec3(direction * 26.0, 20.0, 0), owner="tray")
         self.hud.toast(f"Human player fed NECTAR ({self.hp_tray[alliance]} left)",
                        config.NECTAR_COLOR)
 
@@ -750,7 +758,7 @@ class Simulation:
                 robot.update(dt, controller.update(dt))
             else:
                 robot.update(dt, Controls())
-
+        self._separate_robots()
 
         self._collect_balls()
         self.field.update(dt)
@@ -768,6 +776,50 @@ class Simulation:
             self._setup_pointer()
             self.setup_panel.update(self)
         self.fps = self.fps * 0.92 + (1.0 / dt if dt > 0 else 60.0) * 0.08
+
+    def _separate_robots(self) -> None:
+        """Rigid robot-robot separation: chassis are kinematic, so two robots
+        driving into each other would otherwise occupy the same space."""
+        active = [robot for robot in self.robots if robot.active]
+        for _pass in range(6):
+            moved = False
+            for i in range(len(active)):
+                for j in range(i + 1, len(active)):
+                    moved = self._separate_pair(active[i], active[j], i, j) or moved
+            if not moved:
+                break
+
+    @staticmethod
+    def _separate_pair(a, b, i: int = 0, j: int = 1) -> bool:
+        ra = 0.5 * math.hypot(a.config.width, a.config.length) * 0.92
+        rb = 0.5 * math.hypot(b.config.width, b.config.length) * 0.92
+        dx = b.position.x - a.position.x
+        dz = b.position.z - a.position.z
+        distance = math.hypot(dx, dz)
+        minimum = ra + rb
+        if distance >= minimum - 1e-4:
+            return False
+        if distance < 1e-4:
+            angle = (i * 2 + j) * 1.7
+            dx, dz, distance = math.cos(angle), math.sin(angle), 1.0
+        nx, nz = dx / distance, dz / distance
+        push = (minimum - distance) * 0.5
+        a.position.x -= nx * push
+        a.position.z -= nz * push
+        b.position.x += nx * push
+        b.position.z += nz * push
+        closing = (b.velocity.x - a.velocity.x) * nx + \
+                  (b.velocity.z - a.velocity.z) * nz
+        if closing < 0.0:
+            correction = closing * 0.5
+            a.velocity.x += nx * correction
+            a.velocity.z += nz * correction
+            b.velocity.x -= nx * correction
+            b.velocity.z -= nz * correction
+        for robot in (a, b):
+            robot.root.position = Vec3(robot.position.x, 0, robot.position.z)
+            robot._sync_collider()
+        return True
 
     def _collect_balls(self) -> None:
         if self.intake_cooldown > 0:
@@ -1087,7 +1139,8 @@ def run_selftest(app: BioBuzzApp) -> int:
     pollen = sim.physics.count("pollen")
     nectar = sim.physics.count("nectar")
     check("Pollen budget is exactly 40", pollen == config.POLLEN_TOTAL, f"count={pollen}")
-    check("Nectar pre-staged in hives (3 each)", nectar == config.NECTAR_PER_HIVE * 2,
+    check("Nectar pre-staged (3+3 hives, 5+5 trays)",
+          nectar == config.NECTAR_TOTAL,
           f"count={nectar}")
     check("Four robots spawned", len(sim.robots) == 4, f"{len(sim.robots)}")
     check("Every robot preloaded with 4 pollen",

@@ -265,7 +265,8 @@ class HiveSeesaw:
         nectar = self.load["nectar"]
         pollen = self.load["pollen"]
         return (nectar >= config.TIP_NECTAR and pollen >= config.TIP_POLLEN) or \
-               (pollen >= config.TIP_POLLEN_ONLY)
+               (pollen >= config.TIP_POLLEN_ONLY) or \
+               (nectar >= config.TIP_NECTAR_ONLY)
 
     def capture_test(self, world_point) -> Optional[str]:
         """Return the up side if the point is inside the open (up) cell."""
@@ -521,6 +522,8 @@ class Field3D:
         self.root = Entity(name="field_root")
         self.hives: Dict[str, HiveSeesaw] = {}
         self.flowers: list[Flower3D] = []
+        self.trays: Dict[str, list] = {"red": [], "blue": []}
+        self.tray_roots: Dict[str, Entity] = {}
         self.gardens: Dict[str, Tuple[float, float, float, float]] = dict(config.GARDENS)
         self.loading_zones = dict(config.LOADING_ZONES)
         self._build_floor()
@@ -528,6 +531,7 @@ class Field3D:
         self._build_tape_zones()
         self._build_hive()
         self._build_flowers()
+        self._build_trays()
         self._build_colliders()
         self.prestage()
 
@@ -796,6 +800,51 @@ class Field3D:
             config.field_to_world(cx, cz, config.HIVE_CROSSBAR_Y),
             config.HIVE_CROSSBAR_SIZE, name="hive_crossbar", friction=0.4)
 
+    # -- human-player nectar trays -----------------------------------------
+    def _build_trays(self) -> None:
+        for alliance, rect in self.loading_zones.items():
+            x = (rect[0] + rect[1]) * 0.5
+            z = (rect[2] + rect[3]) * 0.5
+            root = Entity(parent=self.root, name=f"tray_{alliance}",
+                          position=config.field_to_world(x, z, 0.0))
+            self.tray_roots[alliance] = root
+            color_value = config.BLUE if alliance == "blue" else config.RED
+            plate(root, (11.0, 1.2, 22.0), (0, 0.6, 0), config.DARK_METAL)
+            plate(root, (11.0, 0.3, 22.0), (0, 1.25, 0), color_value, alpha=0.55)
+
+    def tray_slot(self, index: int, radius: float) -> Vec3:
+        return Vec3(0.0, 1.6 + radius, (index - 2) * (radius * 2.0 + 0.6))
+
+    def _prestage_trays(self) -> None:
+        for alliance in self.trays:
+            root = self.tray_roots[alliance]
+            for i in range(config.HP_NECTAR_PER_ALLIANCE):
+                ball = self.physics.spawn_ball("nectar", root.getPos(scene), owner="tray")
+                radius = ball.radius
+                self.physics.capture(ball, root, self.tray_slot(i, radius))
+                self.trays[alliance].append(ball)
+
+    def take_tray_ball(self, alliance: str):
+        balls = self.trays.get(alliance) or []
+        if not balls:
+            return None
+        ball = balls.pop(0)
+        root = self.tray_roots[alliance]
+        world = root.getPos(scene) + Vec3(0, 16.0, 0)
+        direction = 1.0 if alliance == "blue" else -1.0
+        self.physics.release(ball, world, Vec3(direction * 26.0, 20.0, 0))
+        ball.owner = "tray"
+        for i, remaining in enumerate(balls):
+            self.physics.place_captured(remaining, self.tray_slot(i, remaining.radius))
+        return ball
+
+    def reset_trays(self) -> None:
+        for alliance, balls in self.trays.items():
+            for ball in balls:
+                self.physics.despawn(ball)
+            balls.clear()
+        self._prestage_trays()
+
     # -- pre-match setup ---------------------------------------------------
     def prestage(self) -> None:
         for hive in self.hives.values():
@@ -804,6 +853,7 @@ class Field3D:
             flower.prestage()
         for alliance, rect in self.gardens.items():
             self._prestage_garden(alliance, rect)
+        self._prestage_trays()
 
     def _prestage_garden(self, alliance: str, rect) -> None:
         x0, x1, z0, z1 = rect
