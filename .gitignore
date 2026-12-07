@@ -228,3 +228,6 @@ screenshots/
 robots.json
 opmodes/
 shot_*.png
+.vercel
+
+.vercel/
