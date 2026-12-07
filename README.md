@@ -141,6 +141,17 @@ hood pitch, apply, and save presets to `robots.json`.
 
 ---
 
+## Browser preview (no-GPU machines)
+
+On a machine without a GLX/EGL context the windowed app cannot open, so
+`web_preview.py` runs the simulator on Panda3D's offscreen software pipe and
+streams JPEG frames to a browser page that also draws the HUD as real HTML text
+and forwards keyboard / orbit / zoom input:
+
+```bash
+python web_preview.py 3000      # open http://localhost:3000 and click the view
+```
+
 ## Verification notes
 
 `python main.py --selftest` passes all 17 checks (inventory, gravity, bounce,
