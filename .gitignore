@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# BIOBUZZ simulator runtime output
+.sysroot/
+screenshots/
+robots.json
+opmodes/
+shot_*.png
