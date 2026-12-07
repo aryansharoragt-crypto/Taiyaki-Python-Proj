@@ -88,6 +88,9 @@ class Robot3D:
         self.distance_travelled = 0.0
         self.last_shot: Optional[physics_3d.Ball] = None
         self.visible = True
+        self.active = True
+        self.role = "human" if player else "ai"
+        self.obstacles = self._build_obstacles()
 
         self.root = Entity(name=f"robot_{label_text}", position=self.position,
                            rotation_y=self.yaw)
@@ -381,7 +384,50 @@ class Robot3D:
         for pod in self.pods:
             pod.rotation_y = self.steer_angle
 
+    @staticmethod
+    def _build_obstacles() -> list:
+        """(world_x, world_z, radius) circles the chassis may not enter.
+
+        Flowers are true cylinders in the physics world; here they (and the
+        A-frame leg posts at robot height) are solved analytically so a robot
+        slides around them smoothly instead of snagging on a box corner.
+        """
+        obstacles = []
+        for (x, z, _fx, _fz) in config.FLOWER_POSITIONS:
+            obstacles.append((x - config.FIELD_CENTER, z - config.FIELD_CENTER,
+                              config.FLOWER_BASE_RING * 0.5))
+        cx, cz = config.HIVE_CENTER
+        half_w = config.HIVE_WIDTH * 0.5
+        half_d = config.HIVE_DEPTH * 0.5
+        t = 9.0 / config.HIVE_CROSSBAR_Y          # leg offset at chassis height
+        for x_sign in (-1, 1):
+            for z_sign in (-1, 1):
+                foot_x = half_w - config.HIVE_LEG_INSET
+                head_x = half_w - config.HIVE_LEG_TOP_INSET
+                leg_x = cx + x_sign * (foot_x + (head_x - foot_x) * t)
+                leg_z = cz + z_sign * (half_d - 1.2)
+                obstacles.append((leg_x - config.FIELD_CENTER,
+                                  leg_z - config.FIELD_CENTER, 2.0))
+        return obstacles
+
+    def set_active(self, value: bool) -> None:
+        """Enable / disable this robot without destroying it."""
+        self.active = bool(value)
+        self.root.enabled = self.active
+        if getattr(self, "shadow", None) is not None:
+            self.shadow.enabled = self.active
+        if not self.active:
+            self.velocity = Vec3(0, 0, 0)
+            self.arc.visible = False
+            if self.collider is not None:
+                self.collider.set_pose((0.0, -600.0, 0.0), (0, 0, 0))
+        elif self.collider is not None:
+            self._sync_collider()
+
     def _resolve_wall_collision(self) -> None:
+        # Walls are an exact clamp on the chassis footprint: no tunnelling is
+        # possible and the tangential component is preserved, so the robot
+        # slides along a wall instead of sticking to it.
         half = config.FIELD_SIZE * 0.5 - 1.2
         rad = math.radians(self.yaw)
         c, s = abs(math.cos(rad)), abs(math.sin(rad))
@@ -397,17 +443,24 @@ class Robot3D:
             self.velocity.z = 0.0
             self.position.z = clamped_z
 
-        # hive central spine is solid
-        spine_half_x, spine_half_z = 5.0, config.HIVE_DEPTH * 0.5
-        overlap_x = (spine_half_x + hx) - abs(self.position.x)
-        overlap_z = (spine_half_z + hz) - abs(self.position.z)
-        if overlap_x > 0 and overlap_z > 0:
-            if overlap_x < overlap_z:
-                self.position.x += math.copysign(overlap_x, self.position.x or 1.0)
-                self.velocity.x = 0.0
-            else:
-                self.position.z += math.copysign(overlap_z, self.position.z or 1.0)
-                self.velocity.z = 0.0
+        # Circular obstacles: flowers + the four A-frame legs at chassis height.
+        # The A-frame itself is open - robots drive straight through the middle.
+        radius = 0.5 * math.hypot(self.config.width, self.config.length) * 0.82
+        for ox, oz, obstacle_radius in self.obstacles:
+            dx = self.position.x - ox
+            dz = self.position.z - oz
+            distance_sq = dx * dx + dz * dz
+            minimum = radius + obstacle_radius
+            if distance_sq >= minimum * minimum:
+                continue
+            distance = math.sqrt(max(distance_sq, 1e-6))
+            nx, nz = dx / distance, dz / distance
+            self.position.x = ox + nx * minimum
+            self.position.z = oz + nz * minimum
+            inward = self.velocity.x * nx + self.velocity.z * nz
+            if inward < 0.0:                 # cancel only the inward component
+                self.velocity.x -= inward * nx
+                self.velocity.z -= inward * nz
 
     # ------------------------------------------------------------------
     # actions

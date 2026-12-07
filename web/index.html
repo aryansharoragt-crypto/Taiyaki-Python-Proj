@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BIOBUZZ 2026-2027 &middot; 3D Arena (web)</title>
+<link rel="stylesheet" href="./style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.161.0/build/three.module.js",
+    "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">BIOBUZZ <span>2026&ndash;2027</span></div>
+    <div class="pill" id="pill-mode">MODE <b>FREE PLAY</b></div>
+    <div class="pill" id="pill-clock">FREE PLAY</div>
+    <div class="pill" id="pill-cam">CAM <b>ORBIT</b></div>
+    <div class="pill" id="pill-alliance">ALLIANCE <b>BLUE</b></div>
+    <div class="pill" id="pill-fps">-- fps</div>
+    <div class="spacer"></div>
+    <button data-act="g" class="ghost">SETUP</button>
+    <button data-act="b" class="ghost">BUILDER</button>
+    <button data-act="o" class="ghost">JAVA</button>
+  </header>
+
+  <main id="stage">
+    <canvas id="view"></canvas>
+
+    <div id="hud">
+      <div class="scoreboard">
+        <div class="score blue">
+          <h2>RED &middot; WEST</h2>
+          <div class="big" id="red-total">0</div>
+          <small id="red-sub">hive 0 &middot; garden 0 &middot; park 0 &middot; tips 0</small>
+        </div>
+        <div class="score center">
+          <h2 id="phase-name">FREE PLAY</h2>
+          <div class="clock" id="phase-clock">--</div>
+          <small id="hive-status">RED hive: &mdash; &nbsp; BLUE hive: &mdash;</small>
+        </div>
+        <div class="score red">
+          <h2>BLUE &middot; EAST</h2>
+          <div class="big" id="blue-total">0</div>
+          <small id="blue-sub">hive 0 &middot; garden 0 &middot; park 0 &middot; tips 0</small>
+        </div>
+      </div>
+
+      <div id="toast"></div>
+
+      <div class="lower">
+        <div id="legend">
+          <b>W/S</b> drive &middot; <b>A/D</b> turn &middot; <b>Q/E</b> strafe &middot; <b>Shift</b> boost<br />
+          <b>Space</b> shoot &middot; <b>Z/X</b> hood pitch &middot; <b>R</b> intake &middot; <b>F</b> flower<br />
+          <b>H</b> nectar &middot; <b>P</b> park &middot; <b>C</b> camera &middot; <b>V</b> 1st person<br />
+          <b>M</b> mode &middot; <b>T</b> alliance &middot; <b>G</b> setup &middot; <b>B</b> builder &middot; <b>O</b> java &middot; <b>J</b> run<br />
+          drag = orbit &middot; wheel = zoom &middot; in setup mode click the floor to place
+        </div>
+        <div id="robotbar">
+          <span id="hopper">hopper 4/4</span>
+          <span id="pose">x 0 &middot; z 0</span>
+          <span id="intake">intake OFF</span>
+          <span id="arm">pitch 26&deg;</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- MATCH SETUP -->
+    <section id="setup-panel" class="panel hidden">
+      <header>
+        <h3>MATCH SETUP &amp; SPAWN EDITOR</h3>
+        <button data-act="g" class="close">&times;</button>
+      </header>
+      <div class="row">
+        <label>Robot count</label>
+        <div class="seg" id="count-seg">
+          <button data-count="1">SOLO (1)</button>
+          <button data-count="2">1v1 (2)</button>
+          <button data-count="3">2v1 (3)</button>
+          <button data-count="4">2v2 (4)</button>
+        </div>
+      </div>
+      <div id="setup-rows"></div>
+      <div class="row">
+        <label>Wall presets</label>
+        <div class="seg" id="preset-seg">
+          <button data-preset="red-30">RED Z30</button>
+          <button data-preset="red-72">RED Z72</button>
+          <button data-preset="red-110">RED Z110</button>
+          <button data-preset="blue-30">BLUE Z30</button>
+          <button data-preset="blue-72">BLUE Z72</button>
+          <button data-preset="blue-110">BLUE Z110</button>
+        </div>
+      </div>
+      <p class="hint">Select a robot above, then type its X / Z / heading, click a wall preset, or
+        click the 3D floor to place it (drag horizontally to rotate). Apply restarts the match.</p>
+      <div class="row actions">
+        <button id="setup-apply" class="primary">APPLY &amp; RESTART</button>
+        <button id="setup-reset" class="ghost">Reset robots</button>
+      </div>
+    </section>
+
+    <!-- ROBOT BUILDER -->
+    <section id="builder-panel" class="panel hidden">
+      <header>
+        <h3>ROBOT BUILDER</h3>
+        <button data-act="b" class="close">&times;</button>
+      </header>
+      <div class="slider"><label>Width <b id="v-width">15.0"</b></label>
+        <input type="range" id="s-width" min="12" max="18" step="0.5" value="15" /></div>
+      <div class="slider"><label>Length <b id="v-length">15.0"</b></label>
+        <input type="range" id="s-length" min="12" max="18" step="0.5" value="15" /></div>
+      <div class="slider"><label>Top speed <b id="v-speed">60 in/s</b></label>
+        <input type="range" id="s-speed" min="20" max="110" step="1" value="60" /></div>
+      <div class="slider"><label>Acceleration <b id="v-accel">150 in/s&sup2;</b></label>
+        <input type="range" id="s-accel" min="40" max="400" step="5" value="150" /></div>
+      <div class="slider"><label>Flywheel <b id="v-fly">305 in/s</b></label>
+        <input type="range" id="s-fly" min="120" max="600" step="5" value="305" /></div>
+      <div class="slider"><label>Hood pitch <b id="v-pitch">26&deg;</b></label>
+        <input type="range" id="s-pitch" min="5" max="75" step="1" value="26" /></div>
+      <div class="row"><label>Drivetrain</label>
+        <div class="seg" id="dt-seg">
+          <button data-dt="tank">TANK</button>
+          <button data-dt="mecanum">MECANUM</button>
+          <button data-dt="swerve">SWERVE</button>
+        </div>
+      </div>
+      <p class="hint">The preview robot on the turntable updates live; changes apply to your robot.</p>
+    </section>
+
+    <!-- JAVA -->
+    <section id="java-panel" class="panel wide hidden">
+      <header>
+        <h3>ONBOT JAVA &mdash; LinearOpMode</h3>
+        <button data-act="o" class="close">&times;</button>
+      </header>
+      <textarea id="java-code" spellcheck="false"></textarea>
+      <div class="row actions">
+        <button id="java-run" class="primary">RUN (J)</button>
+        <button id="java-sample" class="ghost">Load sample</button>
+        <button id="java-stop" class="ghost">Stop</button>
+        <span id="java-status" class="status">ready</span>
+      </div>
+      <pre id="java-telemetry"></pre>
+    </section>
+
+    <div id="start-overlay">
+      <div class="card">
+        <h1>BIOBUZZ 3D</h1>
+        <p>Click to start &middot; W/S drive &middot; Space shoot &middot; C camera &middot; G setup &middot; M mode</p>
+        <button id="start-btn" class="primary">ENTER THE FIELD</button>
+      </div>
+    </div>
+  </main>
+</div>
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

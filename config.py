@@ -65,16 +65,19 @@ CONTAINMENT_HEIGHT = 52.0   # invisible upper walls keep missed shots in play
 TAPE_WIDTH = 2.0
 FIELD_EDGE_MARGIN = 1.0
 
-# Loading zones (23" x 11", tape inclusive)
+# Official BIOBUZZ orientation:
+#   Z = 0   audience / front wall (south)      Z = 144 rear wall (north)
+#   X = 0   RED alliance end (west / left)     X = 144 BLUE alliance end (east / right)
+# Loading zones (23" x 11", tape inclusive, against the alliance walls)
 LOADING_ZONES: Dict[str, Tuple[float, float, float, float]] = {
-    "blue": (1.0, 24.0, 1.0, 12.0),        # bottom-left  (south-west)
-    "red": (120.0, 143.0, 132.0, 143.0),   # top-right    (north-east)
+    "red": (0.0, 11.0, 121.0, 144.0),      # rear-left, against the red wall
+    "blue": (133.0, 144.0, 0.0, 23.0),     # front-right, against the blue wall
 }
 
 # Gardens (23" x 2", tape inclusive) -- pre-staged with 4 pollen each
 GARDENS: Dict[str, Tuple[float, float, float, float]] = {
-    "blue": (1.0, 24.0, 142.0, 144.0),     # top-left (north-west)
-    "red": (120.0, 143.0, 0.0, 2.0),       # bottom-right (south-east)
+    "red": (0.0, 23.0, 0.0, 2.0),          # front-left, along the audience wall
+    "blue": (121.0, 144.0, 142.0, 144.0),  # rear-right, along the rear wall
 }
 GARDEN_POINTS = 1
 GARDEN_POLLEN = 4
@@ -92,6 +95,11 @@ HIVE_PIVOT_HEIGHT = 31.5
 HIVE_TRUSS = 1.6
 HIVE_CROSS_BEAMS = 3
 HIVE_TOWER_COLOR = "#a8b1bb"
+HIVE_X_OFFSET = 14.0         # red hive at 58", blue hive at 86"
+HIVE_LEG_INSET = 1.5        # leg feet this far inside the footprint corners
+HIVE_LEG_TOP_INSET = 11.0   # legs lean inwards to this offset at the top
+HIVE_CROSSBAR_Y = 54.0      # overhead crossbar height (robots pass underneath)
+HIVE_CROSSBAR_SIZE = (49.6, 4.6, 4.6)
 
 CELL_WIDTH = 20.0
 CELL_DEPTH = 14.0
@@ -112,11 +120,12 @@ NECTAR_PER_HIVE = 3
 # --------------------------------------------------------------------------
 # Wall-mounted flowers (pollen dispensers).  Never accept balls.
 # --------------------------------------------------------------------------
+# x, z, facing unit vector (direction the retrieval opening points, into the field)
 FLOWER_POSITIONS = (
-    (48.0, 4.25, 1.0),      # x, z, facing direction (+1 => +z into field)
-    (96.0, 4.25, 1.0),
-    (48.0, 139.75, -1.0),
-    (96.0, 139.75, -1.0),
+    (4.25, 36.0, 1.0, 0.0),      # front-left  - against the RED (west) wall
+    (48.0, 139.75, 0.0, -1.0),   # rear-left   - against the rear wall
+    (96.0, 4.25, 0.0, 1.0),      # front-right - against the audience wall
+    (139.75, 108.0, -1.0, 0.0),  # rear-right  - against the BLUE (east) wall
 )
 FLOWER_HEIGHT = 21.5
 FLOWER_BASE_RING = 8.5      # outer diameter of the 3D base ring
@@ -154,9 +163,28 @@ ROBOT_MAX_ACCEL = 150.0     # in/s^2
 ROBOT_TURN_RATE = 190.0     # deg/s
 ROBOT_STRAFE_EFFICIENCY = 0.85   # 85% of commanded speed on foam (mecanum)
 ROBOT_SPAWN = {
-    "blue": ((5.6, 20.0, 0.0), (5.6, 34.0, 0.0)),
-    "red": ((138.4, 110.0, 180.0), (138.4, 124.0, 180.0)),
+    "red": ((5.6, 132.0, 90.0), (5.6, 140.0, 90.0)),     # inside the red loading zone
+    "blue": ((138.4, 11.5, 270.0), (138.4, 19.5, 270.0)),
 }
+# legal wall-start presets offered by the Match Setup panel (x, z, heading)
+SPAWN_PRESETS = (
+    ("RED AGGRESSIVE", 5.6, 132.0, 90.0),
+    ("RED BACK", 5.6, 112.0, 90.0),
+    ("RED CENTRE", 5.6, 72.0, 90.0),
+    ("BLUE AGGRESSIVE", 138.4, 11.5, 270.0),
+    ("BLUE BACK", 138.4, 32.0, 270.0),
+    ("BLUE CENTRE", 138.4, 72.0, 270.0),
+)
+SETUP_MIN_ROBOTS = 1
+SETUP_MAX_ROBOTS = 4
+SETUP_ROLES = ("human", "java", "ai", "off")
+SETUP_ROLE_LABEL = {
+    "human": "HUMAN-CONTROLLED",
+    "java": "ONBOT JAVA AUTO",
+    "ai": "AI BOT",
+    "off": "OFF",
+}
+ROBOT_RADIUS = 8.6          # circumscribed chassis radius used for sliding
 ROBOT_MUZZLE_HEIGHT = 19.5
 ROBOT_INTAKE_RANGE = 13.0
 ROBOT_SHOOT_COOLDOWN = 0.32
@@ -282,6 +310,28 @@ def world_to_field(position) -> Tuple[float, float]:
 def in_rect(x: float, z: float, rect: Tuple[float, float, float, float]) -> bool:
     x0, x1, z0, z1 = rect
     return x0 <= x <= x1 and z0 <= z <= z1
+
+
+def hive_center_x(alliance: str) -> float:
+    """RED hive hangs west of the crossbar centre, BLUE hive east of it."""
+    return HIVE_CENTER[0] - HIVE_X_OFFSET if alliance == "red" else HIVE_CENTER[0] + HIVE_X_OFFSET
+
+
+def nearest_flower_to_hive(alliance: str) -> Tuple[float, float]:
+    cx = hive_center_x(alliance)
+    cz = HIVE_CENTER[1]
+    best = None
+    for (x, z, _fx, _fz) in FLOWER_POSITIONS:
+        distance = (x - cx) ** 2 + (z - cz) ** 2
+        if best is None or distance < best[0]:
+            best = (distance, x, z)
+    return (best[1], best[2])
+
+
+def hive_start_up_side(alliance: str) -> str:
+    """The cell pointing away from the nearest flower starts UP * OPEN."""
+    _x, z = nearest_flower_to_hive(alliance)
+    return "SOUTH" if z > HIVE_CENTER[1] else "NORTH"
 
 
 def alliance_side_color(alliance: str) -> str:

@@ -116,6 +116,7 @@ class HUD:
             "M          game mode\n"
             "T          switch alliance\n"
             "B          robot builder\n"
+            "G          match setup / spawns\n"
             "O          OnBot Java editor\n"
             "J          run Java auto\n"
             "F1         hide this help\n"
@@ -317,4 +318,50 @@ class JavaEditorPanel:
             f"L{buffer.row + 1}:C{buffer.column + 1}   {sim.editor_status}\n"
             "type to edit   TAB indent   CTRL+V paste   CTRL+S save   "
             "F5 load   J run   ESC close"
+        )
+
+
+# ---------------------------------------------------------------------------
+class SetupPanel:
+    """Match setup & spawn editor ([G]): robot count, roles, start poses."""
+
+    COUNT_LABEL = {1: "SOLO", 2: "1v1", 3: "2v1", 4: "2v2 SCRIMMAGE"}
+
+    def __init__(self):
+        self.root = Entity(parent=camera.ui)
+        self.panel = panel(0.33, 0.02, 0.46, 0.66, "#060a10", 0.94)
+        self.title = mono_text("MATCH SETUP & SPAWNS", (0.115, 0.315), 1.05,
+                               tint=config.HIVE_UP_COLOR)
+        self.body = mono_text("", (0.115, 0.283), 0.62)
+        self.footer = mono_text("", (0.115, -0.29), 0.56, tint="#8fa3ba")
+        self.set_visible(False)
+
+    def set_visible(self, value: bool) -> None:
+        for entity in (self.panel, self.title, self.body, self.footer):
+            entity.enabled = value
+
+    def update(self, sim) -> None:
+        if not sim.setup_open:
+            return
+        setup = sim.setup
+        lines = [
+            f"ACTIVE ROBOTS  {setup['count']}  ({self.COUNT_LABEL.get(setup['count'], '')})   [ / ]",
+            "",
+        ]
+        for i, entry in enumerate(setup["robots"]):
+            active = i < setup["count"] and entry["role"] != "off"
+            cursor = ">" if i == setup["index"] else " "
+            heading = int(round(entry["heading"])) % 360
+            lines.append(
+                f"{cursor}[{i + 1}] {entry['label']:<8}{'ON ' if active else 'off'} "
+                f"{config.SETUP_ROLE_LABEL[entry['role']]:<18}")
+            lines.append(
+                f"     X {entry['x']:6.1f}   Z {entry['z']:6.1f}   HDG {heading:3d}deg")
+        lines.append("")
+        lines.append(f"EDIT: {sim.setup_field.upper()}   typed: {sim.setup_typed or '-'}")
+        self.body.text = "\n".join(lines)
+        self.footer.text = (
+            "TAB field   LEFT/RIGHT adjust   digits type\n"
+            "P wall preset   click the field to place/aim\n"
+            "ENTER apply + restart   G / ESC close"
         )

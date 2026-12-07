@@ -154,7 +154,8 @@ class HiveSeesaw:
         self.alliance = alliance
         self.center = Vec3(*config.field_to_world(center_x, config.HIVE_CENTER[1],
                                                   config.HIVE_PIVOT_HEIGHT))
-        self.up_side = self.NORTH if alliance == "blue" else self.SOUTH
+        # OFFICIAL RULE: the cell pointing away from the nearest flower is UP.
+        self.up_side = config.hive_start_up_side(alliance)
         self.tilt = 0.0
         self.target_tilt = 0.0
         self.tipping = False
@@ -397,7 +398,7 @@ class HiveSeesaw:
         self.tipping = False
         self.dumped = True
         self.tilt = 0.0
-        self.up_side = self.NORTH if self.alliance == "blue" else self.SOUTH
+        self.up_side = config.hive_start_up_side(self.alliance)
         self._apply_tilt(force=True)
         self._update_beacons()
 
@@ -408,10 +409,11 @@ class HiveSeesaw:
 class Flower3D:
     """Wall-mounted pollen dispenser.  Balls can only ever be extracted."""
 
-    def __init__(self, field_: "Field3D", index: int, x: float, z: float, facing: float):
+    def __init__(self, field_: "Field3D", index: int, x: float, z: float,
+                 fx: float = 0.0, fz: float = 1.0):
         self.field = field_
         self.index = index
-        self.facing = Vec3(0, 0, facing)
+        self.facing = Vec3(fx, 0.0, fz)
         self.position = Vec3(*config.field_to_world(x, z))
         self.stack: list[physics_3d.Ball] = []
         self.root = Entity(name=f"flower_{index}", position=self.position)
@@ -451,22 +453,27 @@ class Flower3D:
         Entity(parent=root, model=CYLINDER, scale=(3.2, 0.5, 3.2),
                position=(0, config.FLOWER_HEIGHT + 1.8, 0),
                color=color.hex(config.POLLEN_COLOR))
-        # 3.55" retrieval opening at the bottom, facing the field
+        # 3.55" retrieval opening at the bottom, facing into the field
+        yaw = math.degrees(math.atan2(self.facing.x, self.facing.z))
         opening = Entity(parent=root, model="cube", scale=(5.4, config.FLOWER_OPENING, 1.2),
-                         position=(0, 0.9 + config.FLOWER_OPENING * 0.5,
-                                   self.facing.z * (config.FLOWER_COLUMN_RADIUS - 0.2)),
+                         position=self.facing * (config.FLOWER_COLUMN_RADIUS - 0.2)
+                         + Vec3(0, 0.9 + config.FLOWER_OPENING * 0.5, 0),
+                         rotation=(0, yaw, 0),
                          color=color.rgba(0.02, 0.02, 0.03, 1))
-        label(root, "EXTRACT", (0, 2.1, self.facing.z * (config.FLOWER_COLUMN_RADIUS + 0.4)),
+        label(root, "EXTRACT", self.facing * (config.FLOWER_COLUMN_RADIUS + 0.4)
+              + Vec3(0, 2.1, 0),
               scale=1.5, color_value=config.POLLEN_COLOR)
         label(root, f"FLOWER {self.index + 1}", (0, config.FLOWER_HEIGHT + 3.6, 0),
               scale=1.8, color_value=config.FIELD_LINE)
 
     def _build_collider(self) -> None:
-        center = self.position + Vec3(0, config.FLOWER_HEIGHT * 0.5 + 0.6, 0)
-        size = (config.FLOWER_BASE_RING, config.FLOWER_HEIGHT + 1.2,
-                config.FLOWER_BASE_RING)
-        self.field.physics.add_static_box(center, size, name=f"flower_static_{self.index}",
-                                          friction=0.4, restitution=0.3)
+        # true cylinder, so robots slide around the flower instead of catching
+        # a box corner and spraying balls everywhere
+        height = config.FLOWER_HEIGHT + 1.2
+        center = self.position + Vec3(0, height * 0.5, 0)
+        self.field.physics.add_static_cylinder(
+            center, config.FLOWER_BASE_RING * 0.5, height,
+            name=f"flower_static_{self.index}", friction=0.4, restitution=0.3)
 
     # -- pollen ------------------------------------------------------------
     def stack_positions(self) -> list[Vec3]:
@@ -493,10 +500,10 @@ class Flower3D:
         if not self.stack:
             return None
         ball = self.stack.pop(0)
-        local = Vec3(0, 0.9 + config.FLOWER_OPENING * 0.5,
-                     self.facing.z * (config.FLOWER_COLUMN_RADIUS + 1.2))
+        local = self.facing * (config.FLOWER_COLUMN_RADIUS + 1.2) \
+            + Vec3(0, 0.9 + config.FLOWER_OPENING * 0.5, 0)
         world = self.root.getMat(scene).xformPoint(local)
-        velocity = Vec3(self.facing.x * 26.0, 58.0, self.facing.z * 26.0)
+        velocity = self.facing * 26.0 + Vec3(0, 58.0, 0)
         self.field.physics.release(ball, world, velocity)
         ball.owner = "field"
         # re-stack the remaining pollen visually
@@ -598,25 +605,20 @@ class Field3D:
                        position=(gx, height * 0.5, gz),
                        rotation=(0, 45, 0), color=frame)
 
-        # alliance station driver walls (short, coloured, behind the loading zones)
+        # alliance station driver walls: RED on the west wall (rear-left),
+        # BLUE on the east wall (front-right) - matching the official layout
         blue = config.hex_rgb(config.BLUE)
         red = config.hex_rgb(config.RED)
         Entity(parent=self.root, model="cube", scale=(3.0, 15.0, 26.0),
-               position=config.field_to_world(-1.2, 6.5, 7.5),
-               color=color.rgba(*blue, 0.55))
-        Entity(parent=self.root, model="cube", scale=(26.0, 15.0, 3.0),
-               position=config.field_to_world(6.5, -1.2, 7.5),
-               color=color.rgba(*blue, 0.55))
+               position=config.field_to_world(-1.2, 132.0, 7.5),
+               color=color.rgba(*red, 0.55))
         Entity(parent=self.root, model="cube", scale=(3.0, 15.0, 26.0),
-               position=config.field_to_world(145.2, 137.5, 7.5),
-               color=color.rgba(*red, 0.55))
-        Entity(parent=self.root, model="cube", scale=(26.0, 15.0, 3.0),
-               position=config.field_to_world(137.5, 145.2, 7.5),
-               color=color.rgba(*red, 0.55))
-        label(self.root, "BLUE ALLIANCE STATION", config.field_to_world(8.0, 3.2, 16.5),
-              scale=2.4, color_value=config.BLUE)
-        label(self.root, "RED ALLIANCE STATION", config.field_to_world(136.0, 140.8, 16.5),
+               position=config.field_to_world(145.2, 11.5, 7.5),
+               color=color.rgba(*blue, 0.55))
+        label(self.root, "RED ALLIANCE STATION", config.field_to_world(6.0, 132.0, 3.0),
               scale=2.4, color_value=config.RED)
+        label(self.root, "BLUE ALLIANCE STATION", config.field_to_world(138.0, 11.5, 3.0),
+              scale=2.4, color_value=config.BLUE)
 
     def _build_tape_zones(self) -> None:
         for alliance, rect in self.gardens.items():
@@ -716,23 +718,33 @@ class Field3D:
                 strut(truss, (housing_cx + 11.0, config.HIVE_PIVOT_HEIGHT - 13.0, z),
                       (housing_cx + 11.0, config.HIVE_PIVOT_HEIGHT + 11.0, z),
                       thickness=1.0, color_value=config.TRUSS)
-            # end plate
+            # end plate (RED hive is the west one, BLUE the east one)
             plate(truss, (1.0, 22.0, 30.0),
                   (x_sign * (half_w - 0.4), config.HIVE_PIVOT_HEIGHT, 0),
-                  config.BLUE if x_sign < 0 else config.RED, alpha=0.35)
+                  config.RED if x_sign < 0 else config.BLUE, alpha=0.35)
 
-        label(truss, "BLUE HIVE", (-half_w * 0.5, config.HIVE_PIVOT_HEIGHT + 18.0, 0),
-              scale=2.8, color_value=config.BLUE)
-        label(truss, "RED HIVE", (half_w * 0.5, config.HIVE_PIVOT_HEIGHT + 18.0, 0),
+        # overhead crossbar: the hives hang from it and robots drive underneath
+        Entity(parent=truss, model="cube",
+               scale=(config.HIVE_CROSSBAR_SIZE[0], config.HIVE_CROSSBAR_SIZE[1],
+                      config.HIVE_CROSSBAR_SIZE[2]),
+               position=(0, config.HIVE_CROSSBAR_Y, 0), color=color.hex(config.TRUSS))
+        for x_sign in (-1, 1):
+            Entity(parent=truss, model="cube", scale=(1.2, config.HIVE_CROSSBAR_Y, 4.0),
+                   position=(x_sign * config.HIVE_X_OFFSET, config.HIVE_CROSSBAR_Y * 0.5, 0),
+                   color=color.hex(config.DARK_METAL))
+
+        label(truss, "RED HIVE", (-config.HIVE_X_OFFSET, config.HIVE_PIVOT_HEIGHT + 18.0, 0),
               scale=2.8, color_value=config.RED)
+        label(truss, "BLUE HIVE", (config.HIVE_X_OFFSET, config.HIVE_PIVOT_HEIGHT + 18.0, 0),
+              scale=2.8, color_value=config.BLUE)
 
-        self.hives["blue"] = HiveSeesaw(self, "blue", cx - half_w * 0.5)
-        self.hives["red"] = HiveSeesaw(self, "red", cx + half_w * 0.5)
+        self.hives["red"] = HiveSeesaw(self, "red", config.hive_center_x("red"))
+        self.hives["blue"] = HiveSeesaw(self, "blue", config.hive_center_x("blue"))
 
     # -- flowers -----------------------------------------------------------
     def _build_flowers(self) -> None:
-        for i, (x, z, facing) in enumerate(config.FLOWER_POSITIONS):
-            self.flowers.append(Flower3D(self, i, x, z, facing))
+        for i, (x, z, fx, fz) in enumerate(config.FLOWER_POSITIONS):
+            self.flowers.append(Flower3D(self, i, x, z, fx, fz))
 
     # -- colliders ---------------------------------------------------------
     def _build_colliders(self) -> None:
@@ -762,19 +774,27 @@ class Field3D:
             self.physics.add_static_box((cx, config.WALL_HEIGHT + limit, cz),
                                         (sx, config.CONTAINMENT_HEIGHT, sz),
                                         name="containment", restitution=0.35)
-        # hive legs
+        # The A-frame is NOT one solid box: only the four diagonal legs that
+        # touch the floor and the overhead crossbar at Y = 54 are solid, so a
+        # robot can drive right through the middle of the structure.
         cx, cz = config.HIVE_CENTER
         half_w = config.HIVE_WIDTH * 0.5
         half_d = config.HIVE_DEPTH * 0.5
         for x_sign in (-1, 1):
             for z_sign in (-1, 1):
-                base = config.field_to_world(cx + x_sign * (half_w - 2.0),
-                                             cz + z_sign * (half_d - 2.0), 6.0)
-                self.physics.add_static_box(base, (4.0, 12.0, 4.0), name="hive_leg")
-        # central spine (robots cannot drive through the tower)
-        self.physics.add_static_box(config.field_to_world(cx, cz, 8.0),
-                                    (10.0, 16.0, config.HIVE_DEPTH),
-                                    name="hive_spine")
+                foot = Vec3(cx + x_sign * (half_w - config.HIVE_LEG_INSET), 0.0,
+                            cz + z_sign * (half_d - 1.2))
+                head = Vec3(cx + x_sign * (half_w - config.HIVE_LEG_TOP_INSET),
+                            config.HIVE_CROSSBAR_Y, cz + z_sign * (half_d - 1.2))
+                middle = (foot + head) * 0.5
+                length = max((head - foot).length(), 1.0)
+                self.physics.add_static_box(
+                    config.field_to_world(middle.x, middle.z, middle.y),
+                    (3.2, length, 3.2), name="hive_leg",
+                    quat=quat_from_to(head - foot), friction=0.35)
+        self.physics.add_static_box(
+            config.field_to_world(cx, cz, config.HIVE_CROSSBAR_Y),
+            config.HIVE_CROSSBAR_SIZE, name="hive_crossbar", friction=0.4)
 
     # -- pre-match setup ---------------------------------------------------
     def prestage(self) -> None:

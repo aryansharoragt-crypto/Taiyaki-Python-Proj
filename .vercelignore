@@ -1,0 +1,6 @@
+.venv/
+.sysroot/
+__pycache__/
+docs/
+*.pyc
+robots.json

@@ -217,6 +217,13 @@ class Simulation:
         self.hud = ui_overlays.HUD()
 
         self._create_robots()
+        self.setup = self._default_setup()
+        self.setup_open = False
+        self.setup_index = 0
+        self.setup_field = "x"
+        self.setup_typed = ""
+        self._mouse_left = False
+        self.setup_panel = ui_overlays.SetupPanel()
         self.cameras = CameraRig(self)
         self.builder = robot_3d.RobotBuilder(self)
         self.builder_panel = ui_overlays.BuilderPanel()
@@ -242,10 +249,22 @@ class Simulation:
     # ------------------------------------------------------------------
     @property
     def robot(self) -> Robot3D:
+        """The human-controlled robot (falls back to the first active one)."""
         for robot in self.robots:
-            if robot.player:
+            if getattr(robot, "role", "") == "human" and robot.active:
+                return robot
+        for robot in self.robots:
+            if robot.active:
                 return robot
         return self.robots[0]
+
+    @property
+    def java_robot(self):
+        """The robot the OnBot Java program drives, if one is assigned."""
+        for robot in self.robots:
+            if getattr(robot, "role", "") == "java" and robot.active:
+                return robot
+        return None
 
     # ------------------------------------------------------------------
     def _create_robots(self) -> None:
@@ -271,6 +290,159 @@ class Simulation:
             if not is_player:
                 self.ai.append(AIController(robot, self.field, self.physics,
                                             skill=0.62 + 0.1 * index))
+
+    # ------------------------------------------------------------------
+    # match setup & spawn editor ([G])
+    # ------------------------------------------------------------------
+    def _default_setup(self) -> dict:
+        robots = []
+        for robot in self.robots:
+            x, z = config.world_to_field(robot.position)
+            robots.append({
+                "alliance": robot.alliance,
+                "label": robot.label_text,
+                "role": "human" if robot.player else "ai",
+                "x": round(x, 1),
+                "z": round(z, 1),
+                "heading": round(robot.yaw) % 360,
+            })
+        return {"count": len(robots), "index": 0, "robots": robots}
+
+    def toggle_setup(self, value=None) -> None:
+        new_value = (not self.setup_open) if value is None else bool(value)
+        self.setup_open = new_value
+        self.setup_panel.set_visible(new_value)
+        self.setup_typed = ""
+        if new_value:
+            self.hud.toast("MATCH SETUP: count, roles, spawns - G to close",
+                           config.HIVE_UP_COLOR)
+
+    def _setup_entry(self) -> dict:
+        return self.setup["robots"][self.setup["index"]]
+
+    def _setup_adjust(self, step: float) -> None:
+        entry = self._setup_entry()
+        if self.setup_field == "x":
+            entry["x"] = max(2.0, min(142.0, entry["x"] + step))
+        elif self.setup_field == "z":
+            entry["z"] = max(2.0, min(142.0, entry["z"] + step))
+        elif self.setup_field == "heading":
+            entry["heading"] = (entry["heading"] + 15.0 * step) % 360.0
+        elif self.setup_field == "role":
+            roles = list(config.SETUP_ROLES)
+            index = roles.index(entry["role"])
+            entry["role"] = roles[(index + (1 if step > 0 else -1)) % len(roles)]
+
+    def _setup_count(self, step: int) -> None:
+        self.setup["count"] = int(max(config.SETUP_MIN_ROBOTS,
+                                      min(config.SETUP_MAX_ROBOTS,
+                                          self.setup["count"] + step)))
+
+    def _setup_preset(self, step: int = 1) -> None:
+        entry = self._setup_entry()
+        presets = [p for p in config.SPAWN_PRESETS
+                   if p[0].lower().startswith(entry["alliance"])] or list(config.SPAWN_PRESETS)
+        current = None
+        for i, preset in enumerate(presets):
+            if abs(preset[1] - entry["x"]) < 0.6 and abs(preset[2] - entry["z"]) < 0.6:
+                current = i
+        index = 0 if current is None else (current + step) % len(presets)
+        name, x, z, heading = presets[index]
+        entry["x"], entry["z"], entry["heading"] = x, z, heading
+        self.hud.toast(f"{entry['label']} -> {name}", config.HIVE_UP_COLOR)
+
+    def _setup_commit_typed(self) -> None:
+        text = self.setup_typed
+        if not text or text in (".", "-"):
+            return
+        try:
+            value = float(text)
+        except ValueError:
+            return
+        entry = self._setup_entry()
+        if self.setup_field == "x":
+            entry["x"] = max(2.0, min(142.0, value))
+        elif self.setup_field == "z":
+            entry["z"] = max(2.0, min(142.0, value))
+        elif self.setup_field == "heading":
+            entry["heading"] = value % 360.0
+
+    def _setup_apply(self) -> None:
+        for i, robot in enumerate(self.robots):
+            entry = self.setup["robots"][i]
+            active = i < self.setup["count"] and entry["role"] != "off"
+            robot.role = entry["role"]
+            robot.set_active(active)
+            if active:
+                robot.teleport(entry["x"], entry["z"], entry["heading"])
+                robot.velocity = Vec3(0, 0, 0)
+                robot.angular_velocity = 0.0
+        for alliance in ("blue", "red"):
+            self.score[alliance] = {"hive": 0, "garden": 0, "park": 0}
+        self.hp_tray = {a: config.HP_NECTAR_PER_ALLIANCE for a in ("blue", "red")}
+        summary = "  ".join(
+            f"{r.label_text}:{config.SETUP_ROLE_LABEL[r.role].split()[0]}"
+            for r in self.robots if r.active)
+        self.hud.banner(f"MATCH SETUP: {self.setup['count']} ROBOTS", 2.0,
+                        config.HIVE_UP_COLOR)
+        self.hud.toast(summary or "no active robots", config.FIELD_LINE)
+
+    def _setup_pointer(self) -> None:
+        """Click the 3D field to place the selected robot and aim it at the hive."""
+        from ursina import mouse
+        pressed = bool(getattr(mouse, "left", False))
+        if pressed and not self._mouse_left:
+            point = getattr(mouse, "point", None)
+            if point is not None:
+                x, z = config.world_to_field(point)
+                if 2.0 <= x <= 142.0 and 2.0 <= z <= 142.0:
+                    entry = self._setup_entry()
+                    entry["x"], entry["z"] = round(x, 1), round(z, 1)
+                    heading = math.degrees(math.atan2(config.HIVE_CENTER[0] - x,
+                                                      config.HIVE_CENTER[1] - z))
+                    entry["heading"] = (round(heading / 5.0) * 5.0) % 360.0
+                    self.setup_typed = ""
+                    self.hud.toast(
+                        f"{entry['label']} placed at ({entry['x']:.0f}\", {entry['z']:.0f}\")",
+                        config.HIVE_UP_COLOR)
+        self._mouse_left = pressed
+
+    def _setup_key(self, key: str) -> bool:
+        setup = self.setup
+        if key in ("g", "escape"):
+            self.toggle_setup(False)
+            return True
+        if key == "up arrow":
+            setup["index"] = (setup["index"] - 1) % len(setup["robots"])
+            self.setup_typed = ""
+        elif key == "down arrow":
+            setup["index"] = (setup["index"] + 1) % len(setup["robots"])
+            self.setup_typed = ""
+        elif key == "left arrow":
+            self._setup_adjust(-1.0)
+        elif key == "right arrow":
+            self._setup_adjust(1.0)
+        elif key == "tab":
+            order = ("x", "z", "heading", "role")
+            self.setup_field = order[(order.index(self.setup_field) + 1) % len(order)] \
+                if self.setup_field in order else "x"
+            self.setup_typed = ""
+        elif key in ("[", "bracketleft"):
+            self._setup_count(-1)
+        elif key in ("]", "bracketright"):
+            self._setup_count(1)
+        elif key == "p":
+            self._setup_preset(1)
+        elif key == "enter":
+            self._setup_apply()
+            self.toggle_setup(False)
+        elif key == "backspace":
+            self.setup_typed = self.setup_typed[:-1]
+            self._setup_commit_typed()
+        elif len(key) == 1 and (key.isdigit() or key == "."):
+            self.setup_typed = (self.setup_typed + key)[-6:]
+            self._setup_commit_typed()
+        return True
 
     # ------------------------------------------------------------------
     # scoring & events
@@ -534,6 +706,9 @@ class Simulation:
         if self.editor_open:
             self.toggle_editor(False)
         self.start_mode("onbot")
+        target = self.java_robot
+        if target is not None and hasattr(self.runner, "driver"):
+            self.runner.driver.robot = target
         try:
             self.runner.start(self.player_alliance)
         except onbot_java.JavaSourceError as error:
@@ -555,22 +730,27 @@ class Simulation:
 
         if self.runner.running:
             controls = self.runner.controls()
-        elif self.editor_open or self.builder.open:
+        elif self.editor_open or self.builder.open or self.setup_open:
             controls = Controls()
         else:
             controls = self.player_controls()
-        self.robot.arc.visible = self.arc_enabled and not self.editor_open
-        self.robot.update(dt, controls)
+        player = self.robot
+        player.arc.visible = self.arc_enabled and not self.editor_open and player.active
+        if player.active:
+            player.update(dt, controls)
         if self.runner.running:
             self.runner.update(dt)
 
-        if self.mode == "scrimmage":
-            for controller in self.ai:
-                controller.robot.update(dt, controller.update(dt))
-        else:
-            for robot in self.robots:
-                if robot is not self.robot:
-                    robot.update(dt, Controls())
+        ai_allowed = self.mode in ("scrimmage", "timed_match")
+        for controller in self.ai:
+            robot = controller.robot
+            if not robot.active or robot is player:
+                continue
+            if robot.role == "ai" and ai_allowed:
+                robot.update(dt, controller.update(dt))
+            else:
+                robot.update(dt, Controls())
+
 
         self._collect_balls()
         self.field.update(dt)
@@ -584,6 +764,9 @@ class Simulation:
             self.builder_panel.update(self)
         if self.editor_open:
             self.editor_panel.update(self)
+        if self.setup_open:
+            self._setup_pointer()
+            self.setup_panel.update(self)
         self.fps = self.fps * 0.92 + (1.0 / dt if dt > 0 else 60.0) * 0.08
 
     def _collect_balls(self) -> None:
@@ -635,6 +818,9 @@ class Simulation:
     def on_input(self, key: str) -> None:
         if key.endswith(" up"):
             return
+        if self.setup_open:
+            self._setup_key(key)
+            return
         if self.editor_open:
             self._editor_key(key)
             return
@@ -667,6 +853,8 @@ class Simulation:
             self.run_java()
         elif key == "t":
             self.toggle_alliance()
+        elif key == "g":
+            self.toggle_setup()
         elif key == "h":
             self.human_player_feed()
         elif key == "f":
@@ -938,12 +1126,12 @@ def run_selftest(app: BioBuzzApp) -> int:
     tipped = sim.total("blue") - before >= config.HIVE_POINTS
     check("Hive tips at 3 pollen and awards 20 pts", tipped,
           f"delta={sim.total('blue') - before}")
-    check("Seesaw flips to the opposite cell", hive.up_side == hive.SOUTH,
+    check("Seesaw flips to the opposite cell", hive.up_side == "NORTH",
           f"up={hive.up_side}")
 
     # -- garden scoring --------------------------------------------------
     garden_ball = sim.physics.spawn_ball(
-        "nectar", config.field_to_world(10.0, 143.0, 3.0))
+        "nectar", config.field_to_world(132.0, 143.0, 3.0))
     before_garden = sim.score["blue"]["garden"]
     sim._garden_scoring()
     check("Garden overlap scores 1 point",
@@ -986,6 +1174,70 @@ def run_selftest(app: BioBuzzApp) -> int:
     sim.builder.load_preset(sim.robot.config.name)
     check("Builder saves/loads robots.json preset",
           abs(sim.robot.config.width - 17.0) < 0.01, message)
+
+    # -- official field layout ------------------------------------------
+    zones_ok = (
+        config.LOADING_ZONES["red"] == (0.0, 11.0, 121.0, 144.0)
+        and config.LOADING_ZONES["blue"] == (133.0, 144.0, 0.0, 23.0)
+        and config.GARDENS["red"] == (0.0, 23.0, 0.0, 2.0)
+        and config.GARDENS["blue"] == (121.0, 144.0, 142.0, 144.0))
+    check("Loading zones / gardens match the official diagram", zones_ok,
+          f"red load {config.LOADING_ZONES['red']} blue load {config.LOADING_ZONES['blue']}")
+    flower_ok = [(p[0], p[1]) for p in config.FLOWER_POSITIONS] == [
+        (4.25, 36.0), (48.0, 139.75), (96.0, 4.25), (139.75, 108.0)]
+    check("Four flowers sit on the official wall positions", flower_ok,
+          f"{len(config.FLOWER_POSITIONS)} flowers")
+    check("Hives hang at X=58 (red) and X=86 (blue)",
+          abs(config.hive_center_x("red") - 58.0) < 0.01 and
+          abs(config.hive_center_x("blue") - 86.0) < 0.01,
+          f"red={config.hive_center_x('red')} blue={config.hive_center_x('blue')}")
+    check("Each hive starts with the cell away from its nearest flower UP",
+          config.hive_start_up_side("red") == "NORTH"
+          and config.hive_start_up_side("blue") == "SOUTH"
+          and sim.field.hives["red"].up_side == "NORTH",
+          f"red={config.hive_start_up_side('red')} blue={config.hive_start_up_side('blue')}")
+
+    # -- A-frame is open underneath --------------------------------------
+    collider_names = [np.getName() for np in sim.physics.statics]
+    check("A-frame uses 4 angled legs + crossbar (no solid spine)",
+          collider_names.count("hive_leg") == 4
+          and "hive_crossbar" in collider_names
+          and "hive_spine" not in collider_names,
+          f"legs={collider_names.count('hive_leg')} crossbar={'hive_crossbar' in collider_names}")
+    flower_cylinders = sum(1 for name in collider_names if name.startswith("flower_static_"))
+    check("Flowers use cylindrical colliders", flower_cylinders == 4, f"{flower_cylinders}")
+
+    sim.robot.teleport(72.0, 44.0, 0.0)
+    sim.robot.velocity = Vec3(0, 0, 0)
+    drive = Controls()
+    drive.forward = 1.0
+    for _ in range(90):
+        sim.robot.update(1 / 60.0, drive)
+    passthrough = config.world_to_field(sim.robot.position)[1]
+    check("Robot drives through the middle of the A-frame", passthrough > 88.0,
+          f"z={passthrough:.1f}")
+
+    # -- match setup configurator ---------------------------------------
+    sim.setup["count"] = 3
+    sim.setup["robots"][0]["role"] = "human"
+    sim.setup["robots"][1]["role"] = "off"
+    sim.setup["robots"][2]["role"] = "ai"
+    sim.setup["robots"][2]["x"], sim.setup["robots"][2]["z"] = 20.0, 40.0
+    sim.setup["robots"][2]["heading"] = 90.0
+    sim._setup_apply()
+    active = [r for r in sim.robots if r.active]
+    placed = config.world_to_field(sim.robots[2].position)
+    check("Setup applies robot count, roles and spawn pose",
+          len(active) == 2 and sim.robots[1].active is False and sim.robots[3].active is False
+          and abs(placed[0] - 20.0) < 0.6 and abs(placed[1] - 40.0) < 0.6
+          and abs(sim.robots[2].yaw - 90.0) < 0.6,
+          f"active={len(active)} pose=({placed[0]:.1f},{placed[1]:.1f}) yaw={sim.robots[2].yaw:.0f}")
+    sim.setup["count"] = 4
+    for i, entry in enumerate(sim.setup["robots"]):
+        entry["role"] = "human" if i == 0 else "ai"
+    sim._setup_apply()
+    check("Setup restore re-activates all four robots",
+          all(r.active for r in sim.robots), f"{sum(1 for r in sim.robots if r.active)}")
 
     # -- full frame smoke test -------------------------------------------
     try:

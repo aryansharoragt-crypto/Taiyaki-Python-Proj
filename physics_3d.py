@@ -16,6 +16,7 @@ from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 from panda3d.bullet import (
     BulletBoxShape,
+    BulletCylinderShape,
     BulletPlaneShape,
     BulletRigidBodyNode,
     BulletSphereShape,
@@ -175,10 +176,32 @@ class Physics3D:
 
     def add_static_box(self, center, size, name: str = "static",
                        friction: float = config.TILE_FRICTION,
-                       restitution: float = config.BALL_RESTITUTION) -> NodePath:
+                       restitution: float = config.BALL_RESTITUTION,
+                       quat=None) -> NodePath:
+        """Axis-aligned unless ``quat`` is given (used for the angled A-frame legs)."""
         body = BulletRigidBodyNode(name)
         body.setMass(0.0)
         body.addShape(BulletBoxShape(Vec3(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5)))
+        body.setFriction(friction)
+        body.setRestitution(restitution)
+        body.setPythonTag("kind", "static")
+        np = scene.attachNewNode(body)
+        np.setPos(Vec3(*center))
+        if quat is not None:
+            np.setQuat(quat)
+            body.setTransform(TransformState.makePosHpr(Vec3(*center), quat.getHpr()))
+        self.world.attachRigidBody(body)
+        self.statics.append(np)
+        return np
+
+    def add_static_cylinder(self, center, radius: float, height: float,
+                            name: str = "cylinder",
+                            friction: float = 0.4,
+                            restitution: float = 0.3) -> NodePath:
+        """True cylindrical collider (flowers, posts) - no boxy corner snags."""
+        body = BulletRigidBodyNode(name)
+        body.setMass(0.0)
+        body.addShape(BulletCylinderShape(radius, height))
         body.setFriction(friction)
         body.setRestitution(restitution)
         body.setPythonTag("kind", "static")
